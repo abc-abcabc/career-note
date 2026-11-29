@@ -1,6 +1,18 @@
 import { esc } from './utils.js';
 
-const feed = 'https://www.edpl.co.kr/rss/S1N1.xml';
+const topics = {
+  '교육부': '교육부', '교육청': '교육청 OR 교육감', '케리스': '케리스 OR 한국교육학술정보원',
+  '교총': '교총 OR 한국교원단체총연합회', '전교조': '전교조 OR 전국교직원노동조합',
+  '교사노조': '교사노조 OR 교사노동조합연맹 OR 초등교사노조',
+};
+const feeds = [
+  { topic: '교육 현장', url: 'https://www.edpl.co.kr/rss/S1N1.xml' },
+  ...Object.entries(topics).map(([topic, query]) => ({
+    topic, url: 'https://news.google.com/rss/search?hl=ko&gl=KR&ceid=KR:ko&q=' +
+      encodeURIComponent(query + ' when:30d'),
+  })),
+];
+let selected = '';
 const koreanDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' });
 const refreshInterval = 15 * 60 * 1000;
 let edition;
@@ -8,7 +20,9 @@ let pending;
 
 export function viewNews() {
   return `<header class="page-head"><div class="ph-icon">📰</div><div class="ph-text">
-    <h1>오늘의 교육뉴스</h1><p>교육플러스에서 전하는 교육 현장과 정책 소식</p></div></header>
+    <h1>오늘의 교육뉴스</h1><p>오늘 보도와 최근 30일의 기관별 교육 이슈</p></div></header>
+    <label>관심 기관 <select id="news-topic"><option value="">전체</option>${feeds.map(({topic}) =>
+      `<option ${topic === selected ? 'selected' : ''}>${topic}</option>`).join('')}</select></label>
     <div id="news-list" class="stack" aria-live="polite">기사를 불러오는 중입니다.</div>`;
 }
 
@@ -20,35 +34,91 @@ function summarize(description) {
   return plain.length > 210 ? plain.slice(0, 209).trimEnd() + '…' : plain;
 }
 
-async function fetchEdition() {
-  const response = await fetch('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feed),
+async function readFeed({ topic, url }) {
+  if (topic !== '교육 현장') {
+    try {
+      const response = await fetch('/api/education?topic=' + encodeURIComponent(topic), { signal: AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error('feed');
+      const xml = new DOMParser().parseFromString(await response.text(), 'application/xml');
+      if (!xml.querySelector('rss > channel')) throw new Error('feed');
+      return [...xml.querySelectorAll('channel > item')].flatMap(item => {
+        const value = tag => item.querySelector(tag)?.textContent.trim() || '';
+        const link = value('link');
+        const source = value('source');
+        const headline = value('title');
+        const date = Date.parse(value('pubDate'));
+        if (!headline || !Number.isFinite(date) || !link.startsWith('https://news.google.com/')) return [];
+        const title = source && headline.endsWith(' - ' + source) ? headline.slice(0, -source.length - 3) : headline;
+        const related = new DOMParser().parseFromString(value('description'), 'text/html');
+        const other = [...related.querySelectorAll('a')].map(a => a.textContent.trim()).find(t => t && !headline.includes(t));
+        return [{ title, source, date: koreanDate.format(date), link, topic, summary: other ? '관련 보도 · ' + other : '' }];
+      }).sort((a, b) => b.date.localeCompare(a.date));
+    } catch { /* Local static previews can also read the public JSON feed. */ }
+  }
+  const response = await fetch('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(url),
     { signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error('feed');
   const data = await response.json();
   if (data.status !== 'ok' || !Array.isArray(data.items)) throw new Error('feed');
-  const seen = new Set();
-  const articles = data.items.filter(item => {
-    if (!item.title || !/^https?:\/\/(?:www\.)?edpl\.co\.kr\//i.test(item.link) ||
-        !/^\d{4}-\d{2}-\d{2}/.test(item.pubDate) || seen.has(item.link)) return false;
-    seen.add(item.link);
-    return true;
-  }).sort((a, b) => b.pubDate.localeCompare(a.pubDate));
-  edition = { articles, fetched: Date.now() };
+  return data.items.flatMap(item => {
+    if (!item.title || !/^https?:\/\/(?:news\.google\.com|(?:www\.)?edpl\.co\.kr)\//i.test(item.link) ||
+        !/^\d{4}-\d{2}-\d{2}/.test(item.pubDate)) return [];
+    const search = topic !== '교육 현장';
+    const split = search ? item.title.lastIndexOf(' - ') : -1;
+    const title = split < 0 ? item.title : item.title.slice(0, split);
+    const source = split >= 0 ? item.title.slice(split + 3) : search ? 'Google 뉴스' : '교육플러스';
+    const date = search ? koreanDate.format(new Date(item.pubDate.replace(' ', 'T') + 'Z')) : item.pubDate.slice(0, 10);
+    return [{ title, topic, source, date, link: item.link,
+      summary: search ? '' : summarize(item.description || item.content || '') }];
+  }).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+async function fetchEdition() {
+  const results = await Promise.allSettled(feeds.map(readFeed));
+  if (results.every(result => result.status === 'rejected')) throw new Error('feeds');
+  const missing = [];
+  const articles = results.flatMap((result, i) => {
+    if (result.status === 'fulfilled') return result.value;
+    const topic = feeds[i].topic;
+    missing.push(topic);
+    return edition?.articles.filter(article => article.topic === topic) || [];
+  });
+  edition = { articles, missing, fetched: Date.now() };
 }
 
 function cards(today) {
-  const articles = edition.articles.filter(item => item.pubDate.startsWith(today)).slice(0, 5);
-  if (!articles.length) return `<p class="card">${today}에 발행된 기사가 아직 없습니다.</p>`;
-  return articles.map(item => `<article class="card news-story">
-    <div><small class="muted">교육플러스 · ${esc(item.pubDate.slice(0, 16))}</small>
-    <h2>${esc(item.title)}</h2><p>${esc(summarize(item.description || item.content || ''))}</p></div>
+  const cutoff = koreanDate.format(Date.now() - 30 * 86400000);
+  const available = edition.articles.filter(a => (!selected || a.topic === selected) && a.date >= cutoff && a.date <= today);
+  // Reserve space for each institution before filling remaining slots by recency.
+  const newest = (a, b) => b.date.localeCompare(a.date);
+  const priority = feeds.flatMap(({topic}) => available.filter(a => a.topic === topic).slice(0, 2));
+  const seen = new Set();
+  const articles = [...priority, ...available.sort(newest)].filter(a => {
+    if (seen.has(a.title) || seen.has(a.link)) return false;
+    seen.add(a.title);
+    seen.add(a.link);
+    return true;
+  }).slice(0, 24).sort(newest);
+  const notice = edition.missing.length ? `<p class="muted">갱신 지연 · ${esc(edition.missing.join(', '))}</p>` : '';
+  if (!articles.length) return notice + '<p class="card">최근 30일 동안 표시할 기사가 없습니다.</p>';
+  return notice + articles.map((item, i) => {
+    const group = item.date === today ? '오늘 보도' : '최근 이슈';
+    const heading = !i || (articles[i-1].date === today && item.date !== today) ? `<h2>${group}</h2>` : '';
+    return heading + `<article class="card news-story">
+    <div><small class="muted">${esc(item.topic)} · ${esc(item.source)} · ${esc(item.date)}</small>
+    <h2>${esc(item.title)}</h2>${item.summary ? `<p>${esc(item.summary)}</p>` : ''}</div>
     <a class="btn btn-ghost" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer"
-       aria-label="${esc(item.title)} 원문 보기 (새 창)">원문 보기</a></article>`).join('');
+       aria-label="${esc(item.title)} 원문 보기 (새 창)">원문 보기</a></article>`;
+  }).join('');
 }
 
 export async function loadNews() {
   const list = document.getElementById('news-list');
   if (!list) return;
+  document.getElementById('news-topic').onchange = event => {
+    selected = event.target.value;
+    loadNews();
+  };
   let failed = false;
   if (!edition || Date.now() - edition.fetched >= refreshInterval ||
       koreanDate.format(edition.fetched) !== koreanDate.format(new Date())) {
