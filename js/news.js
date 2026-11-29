@@ -28,12 +28,12 @@ export function viewNews() {
   const buttons = ['', ...Object.keys(topics), '교육 현장'].map(topic =>
     `<button type="button" class="chip${selected === topic ? ' active' : ''}" data-topic="${topic}" aria-pressed="${selected === topic}">${topic || '전체'}</button>`).join('');
   return `<header class="page-head" style="--c:#f59e0b">
-    <div class="ph-icon">🦉</div>
+    <div class="ph-icon">🗞️</div>
     <div class="ph-text"><h1>교육뉴스</h1><p>${date} · 오늘 보도와 최근 30일 기관별 교육 이슈</p></div>
     <button type="button" class="btn btn-ghost" id="news-refresh">↻ 새로고침</button>
   </header>
   <div id="news-topic" class="tag-row news-filters" role="group" aria-label="관심 기관">${buttons}</div>
-  <div id="news-list" aria-live="polite"><div class="empty-mini"><span>🦉</span>기사를 불러오는 중이에요…</div></div>`;
+  <div id="news-list" aria-live="polite"><div class="empty-mini"><span>🗞️</span>기사를 불러오는 중이에요…</div></div>`;
 }
 
 function summarize(description) {
