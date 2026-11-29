@@ -18,15 +18,22 @@ const refreshInterval = 15 * 60 * 1000;
 let edition;
 let pending;
 
+const topicColors = {
+  '교육부': '#3b82f6', '교육청': '#06b6d4', '케리스': '#8b5cf6', '교총': '#f59e0b',
+  '전교조': '#ef4444', '교사노조': '#ec4899', '교육 현장': '#10b981',
+};
+
 export function viewNews() {
   const date = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'full' }).format(new Date());
   const buttons = ['', ...Object.keys(topics), '교육 현장'].map(topic =>
-    `<button type="button" data-topic="${topic}" aria-pressed="${selected === topic}">${topic || '전체'}</button>`).join('');
-  return `<section class="news-edition"><header class="news-mast">
-    <time>${date}</time><h1>오늘의 <strong>교육뉴스</strong></h1>
-    <p>오늘 보도와 최근 30일의 기관별 교육 이슈</p></header>
-    <div id="news-topic" class="news-filters" role="group" aria-label="관심 기관">${buttons}</div>
-    <div id="news-list" aria-live="polite">기사를 불러오는 중입니다.</div></section>`;
+    `<button type="button" class="chip${selected === topic ? ' active' : ''}" data-topic="${topic}" aria-pressed="${selected === topic}">${topic || '전체'}</button>`).join('');
+  return `<header class="page-head" style="--c:#3b82f6">
+    <div class="ph-icon">📰</div>
+    <div class="ph-text"><h1>교육뉴스</h1><p>${date} · 오늘 보도와 최근 30일 기관별 교육 이슈</p></div>
+    <button type="button" class="btn btn-ghost" id="news-refresh">↻ 새로고침</button>
+  </header>
+  <div id="news-topic" class="tag-row news-filters" role="group" aria-label="관심 기관">${buttons}</div>
+  <div id="news-list" aria-live="polite"><div class="empty-mini"><span>📰</span>기사를 불러오는 중이에요…</div></div>`;
 }
 
 function summarize(description) {
@@ -102,17 +109,19 @@ function cards(today) {
     seen.add(a.link);
     return true;
   }).slice(0, 24).sort(newest);
-  const notice = edition.missing.length ? `<p class="muted">갱신 지연 · ${esc(edition.missing.join(', '))}</p>` : '';
-  if (!articles.length) return notice + '<p class="card">최근 30일 동안 표시할 기사가 없습니다.</p>';
-  return notice + articles.map((item, i) => {
-    const group = item.date === today ? '오늘 보도' : '최근 이슈';
-    const heading = !i || (articles[i-1].date === today && item.date !== today) ? `<h2 class="news-section-title">${group}</h2>` : '';
-    return heading + `<article class="news-story">
-    <div><small><b>${esc(item.topic)}</b> ${esc(item.source)} · ${esc(item.date)}</small>
-    <h3>${esc(item.title)}</h3>${item.summary ? `<p>${esc(item.summary)}</p>` : ''}</div>
-    <a class="news-link" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer"
-       aria-label="${esc(item.title)} 원문 보기 (새 창)">원문 보기</a></article>`;
-  }).join('');
+  const notice = edition.missing.length ? `<p class="news-notice">⚠ 갱신 지연 · ${esc(edition.missing.join(', '))}</p>` : '';
+  if (!articles.length) return notice + '<div class="empty-mini"><span>🗞</span>최근 30일 동안 표시할 기사가 없어요.</div>';
+  const card = item => `<a class="record-card news-card" style="--c:${topicColors[item.topic] || '#3b82f6'}"
+      href="${esc(item.link)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(item.title)} 원문 보기 (새 창)">
+    <div class="rc-top"><span class="news-pill">${esc(item.topic)}</span><span class="rc-period">${esc(item.date.slice(5).replace('-', '.'))}</span></div>
+    <h3 class="rc-title">${esc(item.title)}</h3>
+    ${item.summary ? `<p class="rc-desc">${esc(item.summary)}</p>` : ''}
+    <div class="news-foot"><span>${esc(item.source)}</span><span class="news-go">원문 보기 ↗</span></div>
+  </a>`;
+  const groups = [['오늘 보도', articles.filter(a => a.date === today)], ['최근 이슈', articles.filter(a => a.date !== today)]];
+  return notice + groups.filter(([, list]) => list.length).map(([name, list]) => `<section class="news-group">
+    <header class="card-head news-group-head"><h2>${name}</h2><span class="chip-sm">${list.length}건</span></header>
+    <div class="record-grid">${list.map(card).join('')}</div></section>`).join('');
 }
 
 export async function loadNews() {
@@ -123,9 +132,14 @@ export async function loadNews() {
     const button = event.target.closest('button[data-topic]');
     if (!button) return;
     selected = button.dataset.topic;
-    for (const choice of filters.children) choice.setAttribute('aria-pressed', String(choice === button));
+    for (const choice of filters.children) {
+      choice.setAttribute('aria-pressed', String(choice === button));
+      choice.classList.toggle('active', choice === button);
+    }
     loadNews();
   };
+  const refresh = document.getElementById('news-refresh');
+  if (refresh) refresh.onclick = () => { if (edition) edition.fetched = 0; loadNews(); };
   let failed = false;
   if (!edition || Date.now() - edition.fetched >= refreshInterval ||
       koreanDate.format(edition.fetched) !== koreanDate.format(new Date())) {
@@ -135,7 +149,7 @@ export async function loadNews() {
     } catch { failed = true; }
   }
   if (!list.isConnected) return;
-  list.innerHTML = (failed ? '<p role="status">뉴스를 갱신하지 못했습니다. <button class="btn btn-ghost" type="button">다시 시도</button></p>' : '') +
+  list.innerHTML = (failed ? '<p class="news-notice" role="status">뉴스를 갱신하지 못했어요. <button class="btn btn-ghost" type="button">다시 시도</button></p>' : '') +
     (edition ? cards(koreanDate.format(new Date())) : '');
   list.querySelector('button')?.addEventListener('click', loadNews);
 }

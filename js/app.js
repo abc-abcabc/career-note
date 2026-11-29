@@ -12,7 +12,7 @@ import { viewNews, loadNews } from './news.js';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
-const DEFAULT_SETTINGS = { name: '', position: '', school: '', subject: '', email: '', phone: '', trainingGoal: 60, alertDays: 90, trainingCategories: ['학교 관련', '학교 외'] };
+const DEFAULT_SETTINGS = { name: '', position: '', school: '', subject: '', email: '', phone: '', birthDate: '', retirementAge: 65, stopSalaryAtRetirement: false, trainingGoal: 60, alertDays: 90, trainingCategories: ['학교 관련', '학교 외'], financeItems: [], cashflowEntries: [], fixedFlows: [], projectionEvents: [] };
 const THIS_YEAR = new Date().getFullYear();
 
 const state = {
@@ -149,11 +149,11 @@ function parseHash() {
   const [view, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (view === 'c' && arg === 'health') { state.growthView = 'health'; return { view: 'category', cat: 'dailylog' }; }
   if (view === 'c' && CATEGORY_MAP[arg]) return { view: 'category', cat: arg };
-  if (['dashboard', 'today', 'news', 'timeline', 'challenges', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
+  if (['dashboard', 'today', 'news', 'timeline', 'challenges', 'finance', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
   return { view: 'dashboard', cat: null };
 }
 
-const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', news: '교육뉴스', timeline: '타임라인', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
+const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', news: '교육뉴스', timeline: '타임라인', finance: '금융', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
 
 function viewChallenges() {
   const year = state.challengeYear;
@@ -582,6 +582,7 @@ function render() {
     timeline: viewTimeline,
     challenges: viewChallenges,
     category: () => viewCategory(cat),
+    finance: viewFinance,
     resume: viewResume,
     settings: viewSettings,
     apps: viewApps,
@@ -1662,6 +1663,582 @@ function resumeDoc() {
   </div>`;
 }
 
+/* ───────────────────────── 금융 ───────────────────────── */
+const FINANCE_TYPES = {
+  cash: { label: '입출금·현금', color: '#38bdf8' },
+  deposit: { label: '정기예금', color: '#0ea5e9' },
+  savings: { label: '적금', color: '#06b6d4' },
+  investment: { label: '주식·펀드', color: '#8b5cf6' },
+  pension: { label: '연금', color: '#22c55e' },
+  realestate: { label: '부동산', color: '#f59e0b' },
+  vehicle: { label: '차량', color: '#14b8a6' },
+  insurance: { label: '보험·해약환급금', color: '#ec4899' },
+  other: { label: '기타 자산', color: '#94a3b8' },
+  loan: { label: '대출·부채', color: '#f43f5e' },
+};
+
+const financeItems = () => Array.isArray(state.settings.financeItems) ? state.settings.financeItems : [];
+const cashflowEntries = () => Array.isArray(state.settings.cashflowEntries) ? state.settings.cashflowEntries : [];
+const fixedFlows = () => Array.isArray(state.settings.fixedFlows) ? state.settings.fixedFlows : [];
+const projectionEvents = () => Array.isArray(state.settings.projectionEvents) ? state.settings.projectionEvents : [];
+const CASHFLOW_CATEGORIES = {
+  income: ['급여', '부수입', '이자·배당', '기타 수입'],
+  expense: ['식비', '주거·관리비', '교통', '쇼핑', '의료', '교육', '보험', '대출 상환', '저축·투자', '기타 지출'],
+};
+let financeSection = 'assets';
+let projectionYears = Math.min(100, Math.max(1, Math.trunc(Number(localStorage.getItem('careernote-projection-years')) || 10)));
+let cashflowMonth = todayStr().slice(0, 7);
+let cashflowMode = 'overview';
+const won = (n) => `${fmtNum(Math.round(Number(n) || 0))}원`;
+const num = (n) => Number(n) || 0;
+const daysFromToday = (date) => date ? Math.ceil((new Date(`${date}T00:00:00`) - new Date(`${todayStr()}T00:00:00`)) / 86400000) : null;
+const monthsBetween = (from, to) => {
+  if (!from || !to) return 0;
+  const a = new Date(`${from}T00:00:00`), b = new Date(`${to}T00:00:00`);
+  return Math.max(0, Math.round((b - a) / 2629800000));
+};
+const termDays = (item) => item.startDate && item.maturityDate
+  ? Math.max(0, Math.ceil((new Date(`${item.maturityDate}T00:00:00`) - new Date(`${item.startDate}T00:00:00`)) / 86400000))
+  : 365;
+function interestEstimate(item) {
+  const principal = num(item.amount), rate = num(item.rate) / 100, days = termDays(item);
+  if (!principal || !rate) return 0;
+  if (item.interestMethod === 'compound') return principal * (Math.pow(1 + rate, days / 365) - 1);
+  return principal * rate * days / 365;
+}
+function maturityEstimate(item) {
+  const base = num(item.amount);
+  if (item.type !== 'savings') return base + interestEstimate(item);
+  const months = monthsBetween(item.startDate || todayStr(), item.maturityDate) || 12;
+  const monthly = num(item.monthlyContribution);
+  const futurePrincipal = base + monthly * months;
+  const savingInterest = monthly * (num(item.rate) / 100 / 12) * (months * (months + 1) / 2);
+  return futurePrincipal + interestEstimate(item) + savingInterest;
+}
+function financeMetaLine(item) {
+  const meta = FINANCE_TYPES[item.type] || FINANCE_TYPES.cash;
+  return [meta.label, item.institution, num(item.rate) ? `연 ${num(item.rate)}%` : '', item.maturityDate ? `만기 ${fmtDate(item.maturityDate)}` : ''].filter(Boolean).join(' · ');
+}
+
+function viewFinance() {
+  if (financeSection === 'cashflow') return viewCashflow();
+  if (financeSection === 'projection') return viewProjection();
+  const items = financeItems();
+  const assets = items.filter((x) => x.kind !== 'liability');
+  const liabilities = items.filter((x) => x.kind === 'liability');
+  const totalAssets = sumBy(assets, 'amount');
+  const totalLiabilities = sumBy(liabilities, 'amount');
+  const netWorth = totalAssets - totalLiabilities;
+  const annualIncomeInterest = assets.reduce((sum, item) => sum + num(item.amount) * num(item.rate) / 100, 0);
+  const annualLoanInterest = liabilities.reduce((sum, item) => sum + num(item.amount) * num(item.rate) / 100, 0);
+  const upcoming = items.map((item) => ({ item, days: daysFromToday(item.maturityDate) })).filter((x) => x.days !== null && x.days >= 0 && x.days <= 90).sort((a, b) => a.days - b.days);
+  const groups = Object.entries(FINANCE_TYPES).filter(([key]) => key !== 'loan').map(([key, meta]) => ({
+    key, ...meta, amount: sumBy(assets.filter((x) => x.type === key), 'amount'),
+  })).filter((x) => x.amount > 0);
+  let cursor = 0;
+  const slices = groups.map((g) => {
+    const start = cursor;
+    cursor += totalAssets ? (g.amount / totalAssets) * 100 : 0;
+    return `${g.color} ${start}% ${cursor}%`;
+  }).join(', ');
+  const cards = items.map((item) => {
+    const meta = FINANCE_TYPES[item.type] || FINANCE_TYPES.cash;
+    const dday = daysFromToday(item.maturityDate);
+    const projected = item.kind === 'liability' ? num(item.amount) * num(item.rate) / 1200 : maturityEstimate(item);
+    return `<article class="finance-item finance-item-rich">
+      <span class="fi-icon" style="--fc:${meta.color}">${item.kind === 'liability' ? '↓' : '↑'}</span>
+      <div class="fi-main"><strong>${esc(item.name)}</strong><span>${esc(financeMetaLine(item))}</span>
+        <div class="fi-chips">${item.maturityDate ? `<em class="${dday !== null && dday <= 30 ? 'urgent' : ''}">${dday < 0 ? '만기 지남' : `D-${dday}`}</em>` : ''}${item.kind === 'liability' && item.repaymentMethod ? `<em>${esc(item.repaymentMethod)}</em>` : ''}${item.type === 'savings' && num(item.monthlyContribution) ? `<em>월 ${won(item.monthlyContribution)}</em>` : ''}</div>
+        ${num(item.targetAmount) > 0 && item.kind !== 'liability' ? `<div class="fi-progress"><span style="width:${Math.min(100, num(item.amount) / num(item.targetAmount) * 100)}%"></span></div><small class="fi-goal">목표 ${won(item.targetAmount)} · ${Math.min(100, Math.round(num(item.amount) / num(item.targetAmount) * 100))}%</small>` : ''}
+        ${item.memo ? `<p>${esc(item.memo)}</p>` : ''}
+      </div>
+      <b class="fi-amount ${item.kind === 'liability' ? 'debt' : ''}">${item.kind === 'liability' ? '−' : ''}${won(item.amount)}</b>
+      ${num(item.rate) ? `<small class="fi-interest">${item.kind === 'liability' ? `월 이자 약 ${won(projected)}` : `예상 만기 ${won(projected)}`}</small>` : ''}
+      <div class="fi-actions"><button class="icon-btn sm" data-action="finance-edit" data-id="${esc(item.id)}" aria-label="수정">✎</button><button class="icon-btn sm danger" data-action="finance-delete" data-id="${esc(item.id)}" aria-label="삭제">🗑</button></div>
+    </article>`;
+  }).join('');
+  return `
+    <header class="page-head finance-head"><div class="ph-icon">💰</div><div class="ph-text"><h1>내 자산</h1><p>자산과 부채를 한눈에 확인하고 순자산의 변화를 관리하세요.</p></div></header>
+    ${financeTabs()}
+    <div class="finance-stats">
+      <section class="finance-stat net"><span>순자산</span><strong>${won(netWorth)}</strong><small>총자산 − 총부채</small></section>
+      <section class="finance-stat"><span>총자산</span><strong>${won(totalAssets)}</strong><small>${assets.length}개 항목</small></section>
+      <section class="finance-stat debt"><span>총부채</span><strong>${won(totalLiabilities)}</strong><small>${liabilities.length}개 항목</small></section>
+    </div>
+    <div class="finance-insights">
+      <section><span>예상 연 이자수익</span><strong>${won(annualIncomeInterest)}</strong><small>세전 단순 추정</small></section>
+      <section><span>예상 연 대출이자</span><strong class="debt">${won(annualLoanInterest)}</strong><small>현재 잔액·금리 기준</small></section>
+      <section><span>부채비율</span><strong>${totalAssets ? Math.round(totalLiabilities / totalAssets * 100) : 0}%</strong><small>총부채 ÷ 총자산</small></section>
+      <section><span>90일 내 만기</span><strong>${upcoming.length}건</strong><small>${upcoming[0] ? `${esc(upcoming[0].item.name)} D-${upcoming[0].days}` : '예정 없음'}</small></section>
+    </div>
+    <div class="finance-layout">
+      <section class="card finance-overview">
+        <div class="section-title"><div><h2>자산 구성</h2><p class="muted sm">현재 평가금액 기준</p></div></div>
+        ${totalAssets ? `<div class="allocation"><div class="allocation-chart" style="background:conic-gradient(${slices})"><span>${groups.length}<small>유형</small></span></div><div class="allocation-list">${groups.map((g) => `<div><i style="--fc:${g.color}"></i><span>${g.label}</span><b>${won(g.amount)}</b><em>${Math.round(g.amount / totalAssets * 100)}%</em></div>`).join('')}</div></div>` : '<div class="finance-empty">자산을 등록하면 유형별 비중이 표시됩니다.</div>'}
+        ${upcoming.length ? `<div class="maturity-alert"><strong>⏰ 만기 알림</strong>${upcoming.map(({ item, days }) => `<span><b>${esc(item.name)}</b><em>${fmtDate(item.maturityDate)} · D-${days}</em></span>`).join('')}</div>` : ''}
+        <div class="section-title finance-list-title"><div><h2>자산·부채 목록</h2><p class="muted sm">${items.length}개 항목</p></div></div>
+        <div class="finance-items">${cards || '<div class="finance-empty">아직 등록된 항목이 없습니다.</div>'}</div>
+      </section>
+      <form class="card finance-form" id="finance-form" autocomplete="off">
+        <input type="hidden" name="id" id="finance-id">
+        <h2 id="finance-form-title">＋ 항목 추가</h2>
+        <p class="muted sm">기본 정보부터 차례로 입력하세요. 마지막에 확인하고 저장합니다.</p>
+        <div class="finance-steps" aria-label="입력 진행 단계"><span class="active">1 기본 정보</span><span>2 금리·일정</span><span>3 확인</span></div>
+        <div class="finance-step" data-step="0">
+        <div class="field"><label for="finance-kind">구분</label><select class="input" id="finance-kind" name="kind"><option value="asset">자산</option><option value="liability">부채</option></select></div>
+        <div class="field"><label for="finance-type">유형</label><select class="input" id="finance-type" name="type">${Object.entries(FINANCE_TYPES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></div>
+        <div class="field"><label for="finance-name">항목명</label><input class="input" id="finance-name" name="name" placeholder="예: 급여통장, 주택담보대출" required maxlength="40"></div>
+        <div class="field"><label for="finance-institution">금융기관</label><input class="input" id="finance-institution" name="institution" placeholder="예: 국민은행, 미래에셋" maxlength="40"></div>
+        <div class="field"><label for="finance-amount">현재 금액·잔액</label><div class="unit-wrap"><input class="input" id="finance-amount" name="amount" type="number" min="0" step="any" inputmode="numeric" placeholder="0" required><span>원</span></div></div>
+        </div>
+        <div class="finance-step" data-step="1" hidden>
+        <div class="finance-form-grid">
+          <div class="field"><label for="finance-rate">연 이자율</label><div class="unit-wrap"><input class="input" id="finance-rate" name="rate" type="number" min="0" step="0.01" placeholder="0.00"><span>%</span></div></div>
+          <div class="field"><label for="finance-interest-method">이자 방식</label><select class="input" id="finance-interest-method" name="interestMethod"><option value="simple">단리</option><option value="compound">복리</option></select></div>
+          <div class="field"><label for="finance-start-date">가입·대출일</label><input class="input" id="finance-start-date" name="startDate" type="date"></div>
+          <div class="field"><label for="finance-maturity-date">만기일</label><input class="input" id="finance-maturity-date" name="maturityDate" type="date"></div>
+          <div class="field"><label for="finance-monthly">월 납입·상환액</label><div class="unit-wrap"><input class="input" id="finance-monthly" name="monthlyContribution" type="number" min="0" step="any" placeholder="0"><span>원</span></div></div>
+          <div class="field"><label for="finance-payment-day">월 납입일</label><div class="unit-wrap"><input class="input" id="finance-payment-day" name="paymentDay" type="number" min="1" max="31" step="1" placeholder="25"><span>일</span></div></div>
+        </div>
+        <div class="field"><label for="finance-repayment">대출 상환방식</label><select class="input" id="finance-repayment" name="repaymentMethod"><option value="">해당 없음</option><option>만기일시상환</option><option>원리금균등상환</option><option>원금균등상환</option><option>마이너스통장</option></select></div>
+        <div class="field"><label for="finance-rate-note">금리 조건</label><input class="input" id="finance-rate-note" name="rateNote" placeholder="예: 고정금리, 6개월 변동, 우대금리 포함" maxlength="80"></div>
+        <div class="field"><label for="finance-target">목표 금액</label><div class="unit-wrap"><input class="input" id="finance-target" name="targetAmount" type="number" min="0" step="any" placeholder="선택 입력"><span>원</span></div></div>
+        <div class="field"><label for="finance-memo">메모</label><textarea class="input" id="finance-memo" name="memo" placeholder="중도해지 조건, 자동이체, 우대 조건 등" maxlength="300" rows="3"></textarea></div>
+        </div>
+        <div class="finance-step" data-step="2" hidden><h3>입력 내용 확인</h3><div id="finance-review" class="finance-review"></div><p class="muted sm">예상 이자는 세전 추정치이며 실제 지급액과 다를 수 있습니다.</p></div>
+        <p class="finance-form-status" id="finance-form-status" role="status" aria-live="polite"></p>
+        <div class="finance-form-actions"><button type="button" class="btn btn-ghost" data-action="finance-cancel" id="finance-cancel" hidden>취소</button><button type="button" class="btn btn-ghost" data-action="finance-prev" id="finance-prev" hidden>이전</button><button type="button" class="btn btn-primary" data-action="finance-next" id="finance-next">다음</button><button class="btn btn-primary" type="button" data-action="finance-save" id="finance-save" hidden>저장</button></div>
+        <p class="finance-privacy">🔒 계좌번호, 비밀번호, 인증정보는 입력하지 마세요.</p>
+      </form>
+    </div>`;
+}
+
+function financeTabs() {
+  return `<nav class="finance-tabs" aria-label="금융 메뉴"><button type="button" class="${financeSection === 'assets' ? 'active' : ''}" data-action="finance-section" data-section="assets">자산 현황</button><button type="button" class="${financeSection === 'cashflow' ? 'active' : ''}" data-action="finance-section" data-section="cashflow">현금흐름</button><button type="button" class="${financeSection === 'projection' ? 'active' : ''}" data-action="finance-section" data-section="projection">미래 자산</button></nav>`;
+}
+
+function projectionEventDate(event, year) {
+  if (!event.date) return '';
+  if (event.recurrence !== 'yearly') return Number(event.date.slice(0, 4)) === year ? event.date : '';
+  if (year < Number(event.date.slice(0, 4)) || (event.endYear && year > Number(event.endYear))) return '';
+  const monthDay = event.date.slice(5);
+  const month = Number(monthDay.slice(0, 2));
+  const day = Math.min(Number(monthDay.slice(3)), new Date(year, month, 0).getDate());
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function retirementDate() {
+  const birthDate = state.settings.birthDate;
+  const age = Number(state.settings.retirementAge);
+  if (!birthDate || !Number.isInteger(age) || age < 18 || age > 100) return '';
+  const year = Number(birthDate.slice(0, 4)) + age;
+  const month = Number(birthDate.slice(5, 7));
+  const day = Math.min(Number(birthDate.slice(8, 10)), new Date(year, month, 0).getDate());
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function calculateProjection(yearCount = projectionYears) {
+  const start = todayStr();
+  const retirement = retirementDate();
+  const startYear = Number(start.slice(0, 4));
+  const assets = sumBy(financeItems().filter((item) => item.kind !== 'liability'), 'amount');
+  const liabilities = sumBy(financeItems().filter((item) => item.kind === 'liability'), 'amount');
+  let balance = assets - liabilities;
+  const rows = [];
+  for (let year = startYear; year < startYear + yearCount; year++) {
+    let income = 0, expense = 0, transfer = 0;
+    for (let month = 1; month <= 12; month++) {
+      const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+      if (monthKey < start.slice(0, 7)) continue;
+      for (const item of monthlyFixedFlows(monthKey)) {
+        if (item.date <= start) continue;
+        if (state.settings.stopSalaryAtRetirement && retirement && item.kind === 'income' && item.category === '급여' && item.date >= retirement) continue;
+        if (item.kind === 'income') income += num(item.amount);
+        else if (item.category === '저축·투자') transfer += num(item.amount);
+        else expense += num(item.amount);
+      }
+    }
+    for (const item of cashflowEntries()) {
+      if (!item.date || item.date <= start || Number(item.date.slice(0, 4)) !== year) continue;
+      if (item.kind === 'income') income += num(item.amount);
+      else if (item.category === '저축·투자') transfer += num(item.amount);
+      else expense += num(item.amount);
+    }
+    for (const event of projectionEvents()) {
+      const date = projectionEventDate(event, year);
+      if (!date || date <= start) continue;
+      if (event.kind === 'income') income += num(event.amount);
+      else expense += num(event.amount);
+    }
+    balance += income - expense;
+    rows.push({ year, income, expense, transfer, change: income - expense, balance });
+  }
+  return { initial: assets - liabilities, rows };
+}
+
+function viewProjection() {
+  const { initial, rows } = calculateProjection();
+  const birthDate = state.settings.birthDate || '';
+  const retirement = retirementDate();
+  const retirementYear = retirement ? Number(retirement.slice(0, 4)) : 0;
+  const ageAtYearEnd = (year) => birthDate ? year - Number(birthDate.slice(0, 4)) : null;
+  const last = rows.at(-1);
+  const min = Math.min(initial, ...rows.map((row) => row.balance));
+  const max = Math.max(initial, ...rows.map((row) => row.balance));
+  const range = max - min || 1;
+  const events = projectionEvents().slice().sort((a, b) => a.date.localeCompare(b.date));
+  return `<header class="page-head finance-head"><div class="ph-icon">📈</div><div class="ph-text"><h1>미래 자산</h1><p>현재 순자산과 예정된 현금흐름을 연결한 연도별 추정입니다.</p></div></header>
+    ${financeTabs()}
+    <div class="projection-controls"><div><strong>예측 기간</strong><span>오늘 이후의 거래부터 계산</span></div><label class="projection-year-field"><input class="input" id="projection-years" type="number" min="1" max="100" step="1" required inputmode="numeric" aria-label="예측 기간 (년)" value="${projectionYears}"><span>년</span></label></div>
+    <div class="projection-birth projection-retirement"><div><strong>퇴직 계획</strong><span>${retirement ? `만 ${state.settings.retirementAge}세 · ${retirement} 퇴직 예정` : '생년월일과 목표 퇴직 나이를 입력해 주세요.'}</span></div><label for="projection-birth-date">생년월일<input class="input" id="projection-birth-date" type="date" value="${esc(birthDate)}" max="${todayStr()}"></label><label for="projection-retirement-age">목표 퇴직 나이 (만)<input class="input" id="projection-retirement-age" type="number" min="18" max="100" step="1" value="${esc(state.settings.retirementAge)}"></label><label class="projection-stop-salary"><input type="checkbox" id="projection-stop-salary" ${state.settings.stopSalaryAtRetirement ? 'checked' : ''}>퇴직일 이후 고정수입 ‘급여’ 제외</label><button type="button" class="btn btn-ghost" data-action="projection-birth-save">퇴직 계획 저장</button></div>
+    <div class="finance-stats"><section class="finance-stat"><span>현재 순자산</span><strong>${won(initial)}</strong></section><section class="finance-stat net"><span>${last.year}년 말 예상 자산</span><strong>${won(last.balance)}</strong><small>미래 수입 − 지출 누적</small></section><section class="finance-stat"><span>예상 변화</span><strong>${last.change >= 0 ? '+' : ''}${won(last.balance - initial)}</strong></section></div>
+    <section class="card projection-chart-card"><h2>연도별 자산 흐름</h2><div class="projection-chart" role="img" aria-label="연도별 예상 자산 그래프">${rows.map((row) => `<div class="projection-column ${row.year === retirementYear ? 'retirement-year' : ''}" title="${row.year}년 말${birthDate ? ` · 만 ${ageAtYearEnd(row.year)}세` : ''} · ${won(row.balance)}"><strong>${won(row.balance)}</strong><div class="projection-track"><span style="height:${Math.max(6, (row.balance - min) / range * 90 + 6)}%"></span></div><small>${row.year}년${birthDate ? `<br>만 ${ageAtYearEnd(row.year)}세` : ''}${row.year === retirementYear ? '<br>퇴직 예정' : ''}</small></div>`).join('')}</div></section>
+    <div class="finance-layout projection-layout"><section class="card"><h2>연도별 상세</h2><div class="projection-table-wrap"><table class="projection-table"><thead><tr><th>연도 · 연말 만 나이</th><th>예상 수입</th><th>예상 지출</th><th>연간 변화</th><th>연말 예상 자산</th></tr></thead><tbody>${rows.map((row) => `<tr class="${row.year === retirementYear ? 'retirement-row' : ''}"><th>${row.year}년 <span class="projection-age">${birthDate ? `만 ${ageAtYearEnd(row.year)}세` : '나이 미설정'}</span>${row.year === retirementYear ? '<span class="retirement-tag">퇴직 예정</span>' : ''}</th><td>${won(row.income)}</td><td>${won(row.expense)}</td><td class="${row.change < 0 ? 'negative' : 'positive'}">${row.change >= 0 ? '+' : ''}${won(row.change)}</td><td><strong>${won(row.balance)}</strong></td></tr>`).join('')}</tbody></table></div><p class="muted sm projection-note">현재 자산·부채 잔액을 시작점으로 고정수입·고정지출, 미래 날짜의 일반 거래, 아래 추가 항목을 합산합니다. 저축·투자는 자산 간 이동으로 보고 지출에서 제외합니다. 이미 자산 잔액에 반영된 과거 거래는 다시 더하지 않습니다. 같은 수당을 일반 거래와 추가 일정에 모두 입력하면 중복 합산됩니다.</p><p class="muted sm projection-note">대출 원금 감소, 투자 수익, 물가·세금 변화는 자동 추정하지 않습니다. 대출 상환액은 현금 유출로 반영되므로 실제 순자산과 차이가 날 수 있습니다.</p></section>
+    <div class="projection-side"><form class="card projection-form" id="projection-form" autocomplete="off"><input type="hidden" id="projection-id" name="id"><h2 id="projection-form-title">＋ 특별 수입·지출</h2><p class="muted sm">성과급, 명절상여금, 정근수당 등을 일정에 추가하세요.</p><div class="field"><label for="projection-kind">구분</label><select class="input" id="projection-kind" name="kind"><option value="income">수입</option><option value="expense">지출</option></select></div><div class="field"><label for="projection-title">항목명</label><input class="input" id="projection-title" name="title" list="projection-suggestions" maxlength="60" placeholder="예: 성과급" required><datalist id="projection-suggestions"><option value="성과급"><option value="설 명절상여금"><option value="추석 명절상여금"><option value="정근수당"><option value="정근수당 가산금"></datalist></div><div class="field"><label for="projection-amount">예상 금액</label><div class="unit-wrap"><input class="input" id="projection-amount" name="amount" type="number" min="1" step="any" inputmode="numeric" required><span>원</span></div></div><div class="field"><label for="projection-date">예정일</label><input class="input" id="projection-date" name="date" type="date" required></div><div class="field"><label for="projection-recurrence">반복</label><select class="input" id="projection-recurrence" name="recurrence"><option value="once">한 번만</option><option value="yearly">매년 같은 월·일</option></select></div><div class="field"><label for="projection-end-year">반복 종료 연도</label><input class="input" id="projection-end-year" name="endYear" type="number" min="2026" max="2100" step="1" placeholder="비우면 계속 반복"></div><p class="finance-form-status" id="projection-status" role="status" aria-live="polite"></p><div class="finance-form-actions"><button type="button" class="btn btn-ghost" id="projection-cancel" data-action="projection-cancel" hidden>취소</button><button type="button" class="btn btn-primary" id="projection-save" data-action="projection-save">저장</button></div></form>
+    <section class="card projection-events"><h2>추가 일정 <small>${events.length}건</small></h2>${events.map((event) => `<article><div><strong>${esc(event.title)}</strong><small>${esc(event.date)} · ${event.recurrence === 'yearly' ? `매년 반복${event.endYear ? ` ~${esc(event.endYear)}년` : ''}` : '1회'} · ${event.kind === 'income' ? '수입' : '지출'}</small></div><b class="${event.kind}">${event.kind === 'income' ? '+' : '−'}${won(event.amount)}</b><button type="button" class="icon-btn sm" data-action="projection-edit" data-id="${esc(event.id)}" aria-label="수정">✎</button><button type="button" class="icon-btn sm danger" data-action="projection-delete" data-id="${esc(event.id)}" aria-label="삭제">🗑</button></article>`).join('') || '<p class="muted sm">추가 일정이 없습니다.</p>'}</section></div></div>`;
+}
+
+async function saveProjectionBirthDate() {
+  const input = $('#projection-birth-date');
+  const ageInput = $('#projection-retirement-age');
+  if (!input.reportValidity() || !ageInput.reportValidity()) return;
+  const button = $('[data-action="projection-birth-save"]');
+  button.disabled = true;
+  try {
+    const settings = { ...state.settings, birthDate: input.value, retirementAge: Number(ageInput.value), stopSalaryAtRetirement: $('#projection-stop-salary').checked };
+    await store.saveSettings(settings);
+    state.settings = settings;
+    const year = Number(input.value.slice(0, 4)) + settings.retirementAge;
+    const neededYears = year - Number(todayStr().slice(0, 4)) + 1;
+    if (input.value && neededYears > projectionYears) projectionYears = Math.min(100, neededYears);
+    localStorage.setItem('careernote-projection-years', String(projectionYears));
+    render();
+    toast(input.value ? '퇴직 계획을 저장했어요.' : '퇴직 나이를 저장했어요. 생년월일을 입력하면 예정 연도가 표시됩니다.');
+  } catch (error) { handleError(error); button.disabled = false; }
+}
+
+function editProjectionEvent(id) {
+  const event = projectionEvents().find((item) => item.id === id);
+  if (!event) return;
+  ['id', 'kind', 'title', 'amount', 'date', 'recurrence', 'endYear'].forEach((key) => { $(`#projection-${key === 'endYear' ? 'end-year' : key}`).value = event[key] ?? ''; });
+  $('#projection-form-title').textContent = '일정 수정';
+  $('#projection-cancel').hidden = false;
+  $('#projection-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function saveProjectionEvent() {
+  const form = $('#projection-form');
+  if (!form.reportValidity()) return;
+  const data = Object.fromEntries(new FormData(form));
+  const status = $('#projection-status');
+  if (data.recurrence === 'yearly' && data.endYear && Number(data.endYear) < Number(data.date.slice(0, 4))) { status.textContent = '반복 종료 연도를 예정일 이후로 입력해 주세요.'; status.className = 'finance-form-status error'; return; }
+  const item = { id: data.id || `event-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, kind: data.kind, title: data.title.trim(), amount: Number(data.amount), date: data.date, recurrence: data.recurrence, endYear: data.recurrence === 'yearly' ? data.endYear : '' };
+  const next = data.id ? projectionEvents().map((entry) => entry.id === data.id ? item : entry) : [...projectionEvents(), item];
+  const button = $('#projection-save'); button.disabled = true; status.textContent = '저장 중…';
+  try { const settings = { ...state.settings, projectionEvents: next }; await store.saveSettings(settings); state.settings = settings; render(); toast('미래 자산 일정을 저장했어요.'); }
+  catch (error) { handleError(error); status.textContent = `저장 실패: ${error.message}`; button.disabled = false; }
+}
+
+async function deleteProjectionEvent(id) {
+  const item = projectionEvents().find((entry) => entry.id === id);
+  if (!item || !await confirmDialog('일정 삭제', `“${item.title}” 일정을 삭제할까요?`)) return;
+  try { const settings = { ...state.settings, projectionEvents: projectionEvents().filter((entry) => entry.id !== id) }; await store.saveSettings(settings); state.settings = settings; render(); toast('일정을 삭제했어요.'); }
+  catch (error) { handleError(error); }
+}
+
+function cashflowMonthShift(delta) {
+  const [year, month] = cashflowMonth.split('-').map(Number);
+  const date = new Date(year, month - 1 + delta, 1);
+  cashflowMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  render();
+}
+
+function cashflowTabs() {
+  return `<nav class="cashflow-tabs" aria-label="현금흐름 메뉴">${[['overview', '월별 현황'], ['income', '고정수입'], ['expense', '고정지출']].map(([mode, label]) => `<button type="button" class="${cashflowMode === mode ? 'active' : ''}" data-action="cashflow-mode" data-mode="${mode}">${label}</button>`).join('')}</nav>`;
+}
+
+function monthlyFixedFlows(monthKey) {
+  const [year, month] = monthKey.split('-').map(Number);
+  const lastDay = new Date(year, month, 0).getDate();
+  return fixedFlows().filter((entry) => (!entry.startMonth || entry.startMonth <= monthKey) && (!entry.endMonth || entry.endMonth >= monthKey)).map((entry) => ({ ...entry, date: `${monthKey}-${String(Math.min(lastDay, Math.max(1, Number(entry.day) || 1))).padStart(2, '0')}`, fixed: true }));
+}
+
+function viewCashflow() {
+  if (cashflowMode !== 'overview') return viewFixedFlows(cashflowMode);
+  const entries = cashflowEntries();
+  const monthly = [...entries.filter((entry) => entry.date?.startsWith(cashflowMonth)), ...monthlyFixedFlows(cashflowMonth)].sort((a, b) => b.date.localeCompare(a.date));
+  const income = sumBy(monthly.filter((entry) => entry.kind === 'income'), 'amount');
+  const expense = sumBy(monthly.filter((entry) => entry.kind === 'expense'), 'amount');
+  const expenses = CASHFLOW_CATEGORIES.expense.map((category) => ({ category, amount: sumBy(monthly.filter((entry) => entry.kind === 'expense' && entry.category === category), 'amount') })).filter((item) => item.amount > 0).sort((a, b) => b.amount - a.amount);
+  const [year, month] = cashflowMonth.split('-').map(Number);
+  const trend = Array.from({ length: 6 }, (_, index) => {
+    const date = new Date(year, month - 6 + index, 1);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    const list = [...entries.filter((entry) => entry.date?.startsWith(key)), ...monthlyFixedFlows(key)];
+    return { label: `${date.getMonth() + 1}월`, income: sumBy(list.filter((entry) => entry.kind === 'income'), 'amount'), expense: sumBy(list.filter((entry) => entry.kind === 'expense'), 'amount') };
+  });
+  const maximum = Math.max(1, ...trend.flatMap((item) => [item.income, item.expense]));
+  return `
+    <header class="page-head finance-head"><div class="ph-icon">💸</div><div class="ph-text"><h1>현금흐름</h1><p>매달 들어오고 나간 돈을 기록하고 흐름을 확인하세요.</p></div></header>
+    ${financeTabs()}
+    ${cashflowTabs()}
+    <p class="muted sm cashflow-note">월별 합계에는 고정수입·고정지출 예정액이 포함됩니다. 실제 거래를 따로 기록하면 중복 합산됩니다.</p>
+    <div class="cashflow-month"><button type="button" class="icon-btn" data-action="cashflow-prev" aria-label="이전 달">‹</button><strong>${year}년 ${month}월</strong><button type="button" class="icon-btn" data-action="cashflow-next" aria-label="다음 달">›</button></div>
+    <div class="finance-stats cashflow-stats"><section class="finance-stat"><span>수입</span><strong>${won(income)}</strong></section><section class="finance-stat debt"><span>지출</span><strong>${won(expense)}</strong></section><section class="finance-stat net"><span>이번 달 잔액</span><strong>${won(income - expense)}</strong><small>수입 − 지출</small></section></div>
+    <div class="finance-layout cashflow-layout"><div class="cashflow-content">
+      <section class="card"><h2>최근 6개월 흐름</h2><div class="cashflow-legend"><span>● 수입</span><span>● 지출</span></div><div class="cashflow-chart">${trend.map((item) => `<div class="cashflow-column"><div class="cashflow-bars" title="${item.label}: 수입 ${won(item.income)}, 지출 ${won(item.expense)}"><i style="height:${item.income ? Math.max(4, item.income / maximum * 100) : 0}%"></i><b style="height:${item.expense ? Math.max(4, item.expense / maximum * 100) : 0}%"></b></div><small>${item.label}</small></div>`).join('')}</div></section>
+      <section class="card"><h2>지출 카테고리</h2>${expenses.length ? `<div class="cashflow-categories">${expenses.map((item) => `<div><span>${esc(item.category)}</span><div><i style="width:${item.amount / expense * 100}%"></i></div><strong>${won(item.amount)}</strong></div>`).join('')}</div>` : '<p class="muted sm">선택한 달의 지출이 없습니다.</p>'}</section>
+      <section class="card"><h2>거래 내역 <small>${monthly.length}건</small></h2><div class="cashflow-list">${monthly.map((entry) => `<article class="cashflow-entry"><time>${esc(entry.date)}</time><div><strong>${esc(entry.title)}${entry.fixed ? ' <em class="fixed-badge">고정 예정</em>' : ''}</strong><small>${esc(entry.category)}${entry.memo ? ` · ${esc(entry.memo)}` : ''}</small></div><b class="${entry.kind}">${entry.kind === 'income' ? '+' : '−'}${won(entry.amount)}</b><button type="button" class="icon-btn sm" data-action="${entry.fixed ? 'fixed-edit' : 'cashflow-edit'}" data-id="${esc(entry.id)}" ${entry.fixed ? `data-mode="${entry.kind}"` : ''} aria-label="수정">✎</button><button type="button" class="icon-btn sm danger" data-action="${entry.fixed ? 'fixed-delete' : 'cashflow-delete'}" data-id="${esc(entry.id)}" aria-label="삭제">🗑</button></article>`).join('') || '<p class="muted sm">아직 기록된 거래가 없습니다.</p>'}</div></section>
+    </div><form class="card cashflow-form" id="cashflow-form" autocomplete="off"><input type="hidden" name="id" id="cashflow-id"><h2 id="cashflow-form-title">＋ 거래 추가</h2><div class="field"><label for="cashflow-kind">구분</label><select class="input" id="cashflow-kind" name="kind"><option value="expense">지출</option><option value="income">수입</option></select></div><div class="field"><label for="cashflow-date">날짜</label><input class="input" type="date" id="cashflow-date" name="date" value="${cashflowMonth === todayStr().slice(0, 7) ? todayStr() : `${cashflowMonth}-01`}" required></div><div class="field"><label for="cashflow-category">카테고리</label><select class="input" id="cashflow-category" name="category">${CASHFLOW_CATEGORIES.expense.map((category) => `<option>${category}</option>`).join('')}</select></div><div class="field"><label for="cashflow-title">내용</label><input class="input" id="cashflow-title" name="title" maxlength="60" placeholder="예: 점심 식사" required></div><div class="field"><label for="cashflow-amount">금액</label><div class="unit-wrap"><input class="input" id="cashflow-amount" name="amount" type="number" min="1" step="any" inputmode="numeric" placeholder="0" required><span>원</span></div></div><div class="field"><label for="cashflow-memo">메모</label><input class="input" id="cashflow-memo" name="memo" maxlength="100" placeholder="선택 입력"></div><p class="finance-form-status" id="cashflow-status" role="status" aria-live="polite"></p><div class="finance-form-actions"><button type="button" class="btn btn-ghost" data-action="cashflow-cancel" id="cashflow-cancel" hidden>취소</button><button type="button" class="btn btn-primary" data-action="cashflow-save" id="cashflow-save">저장</button></div><p class="muted sm">현금흐름 기록은 자산 잔액에 자동 반영되지 않습니다.</p></form></div>`;
+}
+
+function viewFixedFlows(kind) {
+  const isIncome = kind === 'income';
+  const label = isIncome ? '고정수입' : '고정지출';
+  const items = fixedFlows().filter((entry) => entry.kind === kind).sort((a, b) => Number(a.day) - Number(b.day));
+  const active = monthlyFixedFlows(cashflowMonth).filter((entry) => entry.kind === kind);
+  return `<header class="page-head finance-head"><div class="ph-icon">${isIncome ? '💵' : '🧾'}</div><div class="ph-text"><h1>${label}</h1><p>매월 반복되는 ${isIncome ? '수입' : '지출'}을 등록하고 예정액을 확인하세요.</p></div></header>
+    ${financeTabs()}${cashflowTabs()}
+    ${!isIncome ? `<div class="fixed-import"><div><strong>고정지출 파일 가져오기</strong><span>제공한 목록 파일을 선택하면 본인 계정에 일괄 저장합니다.</span></div><button type="button" class="btn btn-ghost" data-action="fixed-import">파일 가져오기</button><input type="file" id="fixed-import-file" accept=".json,application/json" hidden></div>` : ''}
+    <section class="finance-stat fixed-total"><span>${cashflowMonth.replace('-', '년 ')}월 예정 ${label}</span><strong>${won(sumBy(active, 'amount'))}</strong><small>${active.length}건 · 실제 입출금 여부와 무관한 예정액</small></section>
+    <div class="finance-layout cashflow-layout"><section class="card"><h2>등록된 ${label} <small>${items.length}건</small></h2><div class="cashflow-list">${items.map((entry) => `<article class="cashflow-entry fixed-entry"><time>매월 ${esc(entry.day)}일</time><div><strong>${esc(entry.title)}</strong><small>${esc(entry.category)}${entry.startMonth ? ` · ${esc(entry.startMonth)}부터` : ''}${entry.endMonth ? ` · ${esc(entry.endMonth)}까지` : ''}</small></div><b class="${kind}">${kind === 'income' ? '+' : '−'}${won(entry.amount)}</b><button type="button" class="icon-btn sm" data-action="fixed-edit" data-id="${esc(entry.id)}" aria-label="수정">✎</button><button type="button" class="icon-btn sm danger" data-action="fixed-delete" data-id="${esc(entry.id)}" aria-label="삭제">🗑</button></article>`).join('') || `<p class="muted sm">등록된 ${label}이 없습니다.</p>`}</div></section>
+    <form class="card cashflow-form" id="fixed-form" autocomplete="off"><input type="hidden" id="fixed-id" name="id"><h2 id="fixed-form-title">＋ ${label} 추가</h2><div class="field"><label for="fixed-title">내용</label><input class="input" id="fixed-title" name="title" maxlength="60" placeholder="${isIncome ? '예: 월급' : '예: 월세, 통신비'}" required></div><div class="field"><label for="fixed-category">카테고리</label><select class="input" id="fixed-category" name="category">${CASHFLOW_CATEGORIES[kind].map((category) => `<option>${category}</option>`).join('')}</select></div><div class="field"><label for="fixed-amount">월 금액</label><div class="unit-wrap"><input class="input" id="fixed-amount" name="amount" type="number" min="1" step="any" inputmode="numeric" required><span>원</span></div></div><div class="field"><label for="fixed-day">매월 예정일</label><div class="unit-wrap"><input class="input" id="fixed-day" name="day" type="number" min="1" max="31" step="1" value="1" required><span>일</span></div></div><div class="finance-form-grid"><div class="field"><label for="fixed-start">시작 월</label><input class="input" id="fixed-start" name="startMonth" type="month" value="${todayStr().slice(0, 7)}"></div><div class="field"><label for="fixed-end">종료 월</label><input class="input" id="fixed-end" name="endMonth" type="month"></div></div><div class="field"><label for="fixed-memo">메모</label><input class="input" id="fixed-memo" name="memo" maxlength="100" placeholder="선택 입력"></div><p class="finance-form-status" id="fixed-status" role="status" aria-live="polite"></p><div class="finance-form-actions"><button type="button" class="btn btn-ghost" id="fixed-cancel" data-action="fixed-cancel" hidden>취소</button><button type="button" class="btn btn-primary" id="fixed-save" data-action="fixed-save">저장</button></div></form></div>`;
+}
+
+function editFixedFlow(id) {
+  const entry = fixedFlows().find((item) => item.id === id);
+  if (!entry) return;
+  cashflowMode = entry.kind;
+  render();
+  ['id', 'title', 'category', 'amount', 'day', 'startMonth', 'endMonth', 'memo'].forEach((key) => {
+    const field = { startMonth: 'start', endMonth: 'end' }[key] || key;
+    $(`#fixed-${field}`).value = entry[key] ?? '';
+  });
+  $('#fixed-form-title').textContent = `${entry.kind === 'income' ? '고정수입' : '고정지출'} 수정`;
+  $('#fixed-cancel').hidden = false;
+  $('#fixed-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function saveFixedFlow() {
+  const form = $('#fixed-form');
+  if (!form.reportValidity()) return;
+  const fd = Object.fromEntries(new FormData(form));
+  const status = $('#fixed-status');
+  if (fd.startMonth && fd.endMonth && fd.endMonth < fd.startMonth) { status.textContent = '종료 월은 시작 월 이후로 입력해 주세요.'; status.className = 'finance-form-status error'; return; }
+  const item = { id: fd.id || `fixed-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, kind: cashflowMode, title: fd.title.trim(), category: fd.category, amount: Number(fd.amount), day: Number(fd.day), startMonth: fd.startMonth, endMonth: fd.endMonth, memo: fd.memo.trim() };
+  const next = fd.id ? fixedFlows().map((entry) => entry.id === fd.id ? item : entry) : [...fixedFlows(), item];
+  const button = $('#fixed-save');
+  button.disabled = true;
+  status.textContent = '저장 중…';
+  try { const settings = { ...state.settings, fixedFlows: next }; await store.saveSettings(settings); state.settings = settings; render(); toast('고정 항목을 저장했어요.'); }
+  catch (error) { handleError(error); status.textContent = `저장 실패: ${error.message}`; button.disabled = false; }
+}
+
+async function deleteFixedFlow(id) {
+  const entry = fixedFlows().find((item) => item.id === id);
+  if (!entry || !await confirmDialog('고정 항목 삭제', `“${entry.title}” 반복 항목을 삭제할까요?`)) return;
+  try { const settings = { ...state.settings, fixedFlows: fixedFlows().filter((item) => item.id !== id) }; await store.saveSettings(settings); state.settings = settings; render(); toast('고정 항목을 삭제했어요.'); }
+  catch (error) { handleError(error); }
+}
+
+async function importUserFixedExpenses(file) {
+  if (!file) return;
+  let rows;
+  try { rows = JSON.parse(await file.text()); }
+  catch { toast('JSON 파일을 읽을 수 없습니다.', 'error'); return; }
+  if (!Array.isArray(rows) || !rows.length || rows.length > 200 || rows.some((row) => !Array.isArray(row) || row.length < 2 || typeof row[0] !== 'string' || !Number.isFinite(Number(row[1])) || Number(row[1]) <= 0)) {
+    toast('고정지출 파일 형식을 확인해 주세요.', 'error'); return;
+  }
+  const existing = fixedFlows();
+  const startMonth = todayStr().slice(0, 7);
+  const additions = rows.map(([title, tenThousands, category], index) => ({
+    id: `import-fixed-${index + 1}-${title.slice(0, 20)}`, kind: 'expense', title: title.slice(0, 60), category: CASHFLOW_CATEGORIES.expense.includes(category) ? category : '기타 지출', amount: Math.round(Number(tenThousands) * 10000),
+    day: 1, startMonth, endMonth: '', memo: '제공한 고정지출 표에서 가져옴 · 납입일 확인 필요',
+  })).filter((item) => !existing.some((entry) => entry.id === item.id || (entry.kind === 'expense' && entry.title === item.title && Number(entry.amount) === item.amount)));
+  if (!additions.length) { toast('이미 모두 등록되어 있어요.'); return; }
+  const confirmed = await confirmDialog('고정지출 일괄 등록', `${additions.length}건, 월 ${won(sumBy(additions, 'amount'))}을 등록할까요? 납입일은 매월 1일로 설정됩니다.`, '등록');
+  if (!confirmed) return;
+  const button = $('[data-action="fixed-import"]');
+  button.disabled = true;
+  try {
+    const settings = { ...state.settings, fixedFlows: [...existing, ...additions] };
+    await store.saveSettings(settings);
+    state.settings = settings;
+    cashflowMonth = startMonth;
+    render();
+    toast(`고정지출 ${additions.length}건을 등록했어요.`);
+  } catch (error) { handleError(error); button.disabled = false; }
+}
+
+function syncCashflowCategories(selected = '') {
+  const kind = $('#cashflow-kind').value;
+  $('#cashflow-category').innerHTML = CASHFLOW_CATEGORIES[kind].map((category) => `<option value="${esc(category)}">${esc(category)}</option>`).join('');
+  if (selected) $('#cashflow-category').value = selected;
+}
+
+function editCashflowEntry(id) {
+  const entry = cashflowEntries().find((item) => item.id === id);
+  if (!entry) return;
+  ['id', 'kind', 'date', 'title', 'amount', 'memo'].forEach((key) => { $(`#cashflow-${key}`).value = entry[key] || ''; });
+  syncCashflowCategories(entry.category);
+  $('#cashflow-form-title').textContent = '거래 수정';
+  $('#cashflow-cancel').hidden = false;
+  $('#cashflow-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function saveCashflowEntry(form) {
+  if (!form.reportValidity()) return;
+  const fd = Object.fromEntries(new FormData(form));
+  const item = { id: fd.id || `flow-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, kind: fd.kind, date: fd.date, category: fd.category, title: fd.title.trim(), amount: Number(fd.amount), memo: fd.memo.trim() };
+  if (!item.title || !Number.isFinite(item.amount) || item.amount <= 0) return;
+  const entries = cashflowEntries();
+  const next = fd.id ? entries.map((entry) => entry.id === fd.id ? item : entry) : [...entries, item];
+  const button = $('#cashflow-save'), status = $('#cashflow-status');
+  button.disabled = true;
+  status.textContent = '저장 중…';
+  try {
+    const nextSettings = { ...state.settings, cashflowEntries: next };
+    await store.saveSettings(nextSettings);
+    state.settings = nextSettings;
+    cashflowMonth = item.date.slice(0, 7);
+    render();
+    toast(fd.id ? '거래를 수정했어요.' : '거래를 추가했어요.');
+  } catch (error) { handleError(error); status.textContent = `저장 실패: ${error.message}`; button.disabled = false; }
+}
+
+async function deleteCashflowEntry(id) {
+  const entry = cashflowEntries().find((item) => item.id === id);
+  if (!entry || !await confirmDialog('거래 삭제', `“${entry.title}” 기록을 삭제할까요?`)) return;
+  try {
+    const nextSettings = { ...state.settings, cashflowEntries: cashflowEntries().filter((item) => item.id !== id) };
+    await store.saveSettings(nextSettings);
+    state.settings = nextSettings;
+    render();
+    toast('거래를 삭제했어요.');
+  } catch (error) { handleError(error); }
+}
+
+function editFinanceItem(id) {
+  const item = financeItems().find((x) => x.id === id);
+  if (!item) return;
+  ['id', 'kind', 'type', 'name', 'institution', 'amount', 'rate', 'interestMethod', 'startDate', 'maturityDate', 'monthlyContribution', 'paymentDay', 'repaymentMethod', 'rateNote', 'targetAmount', 'memo'].forEach((key) => {
+    const el = $(`#finance-${key === 'monthlyContribution' ? 'monthly' : key === 'repaymentMethod' ? 'repayment' : key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`);
+    if (el) el.value = item[key] ?? '';
+  });
+  $('#finance-form-title').textContent = '항목 수정';
+  $('#finance-cancel').hidden = false;
+  showFinanceStep(0);
+  $('#finance-name').focus();
+}
+
+let financeStep = 0;
+function showFinanceStep(step) {
+  financeStep = Math.max(0, Math.min(2, step));
+  $$('.finance-step', $('#finance-form')).forEach((el, i) => { el.hidden = i !== financeStep; });
+  $$('.finance-steps span', $('#finance-form')).forEach((el, i) => { el.classList.toggle('active', i === financeStep); el.classList.toggle('done', i < financeStep); });
+  $('#finance-prev').hidden = financeStep === 0;
+  $('#finance-next').hidden = financeStep === 2;
+  $('#finance-save').hidden = financeStep !== 2;
+  const status = $('#finance-form-status');
+  status.textContent = '';
+  status.className = 'finance-form-status';
+  if (financeStep === 2) renderFinanceReview();
+  $('#finance-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderFinanceReview() {
+  const fd = Object.fromEntries(new FormData($('#finance-form')));
+  const values = [
+    ['구분', fd.kind === 'liability' ? '부채' : '자산'], ['유형', FINANCE_TYPES[fd.type]?.label || '대출·부채'],
+    ['항목명', fd.name], ['금융기관', fd.institution], ['현재 금액', won(fd.amount)],
+    ['연 이자율', fd.rate ? `${fd.rate}%` : '미입력'], ['가입·대출일', fd.startDate], ['만기일', fd.maturityDate],
+    ['월 납입·상환액', fd.monthlyContribution ? won(fd.monthlyContribution) : ''], ['상환방식', fd.repaymentMethod],
+    ['목표 금액', fd.targetAmount ? won(fd.targetAmount) : ''], ['메모', fd.memo],
+  ].filter(([, value]) => value);
+  $('#finance-review').innerHTML = values.map(([label, value]) => `<div><span>${label}</span><strong>${esc(value)}</strong></div>`).join('');
+}
+
+function nextFinanceStep() {
+  const current = $(`.finance-step[data-step="${financeStep}"]`, $('#finance-form'));
+  const fields = $$('input, select, textarea', current);
+  const invalid = fields.find((el) => !el.checkValidity());
+  if (invalid) { invalid.reportValidity(); return; }
+  if (financeStep === 1) {
+    const start = $('#finance-start-date').value, end = $('#finance-maturity-date').value;
+    if (start && end && end < start) {
+      $('#finance-form-status').textContent = '만기일은 가입·대출일 이후로 입력해 주세요.';
+      $('#finance-form-status').className = 'finance-form-status error';
+      $('#finance-maturity-date').focus();
+      return;
+    }
+  }
+  showFinanceStep(financeStep + 1);
+}
+
+async function saveFinanceItems(items, message) {
+  const nextSettings = { ...state.settings, financeItems: items };
+  await store.saveSettings(nextSettings);
+  state.settings = nextSettings;
+  render();
+  toast(message);
+}
+
+async function deleteFinanceItem(id) {
+  const item = financeItems().find((x) => x.id === id);
+  if (!item) return;
+  const ok = await confirmDialog('금융 항목 삭제', `“${item.name}” 항목을 삭제할까요?`);
+  if (!ok) return;
+  try {
+    await saveFinanceItems(financeItems().filter((x) => x.id !== id), '금융 항목을 삭제했어요.');
+  } catch (err) { handleError(err); }
+}
+
+async function saveFinanceForm(form = $('#finance-form')) {
+  if (financeStep !== 2) { nextFinanceStep(); return; }
+  if (!form || !form.reportValidity()) return;
+  const fd = Object.fromEntries(new FormData(form));
+  const cleanText = (key) => String(fd[key] || '').trim();
+  const cleanNumber = (key) => fd[key] === '' || fd[key] == null ? 0 : Number(fd[key]);
+  const item = {
+    id: fd.id || `fin-${Date.now()}`, kind: fd.kind || 'asset', type: fd.kind === 'liability' ? 'loan' : (fd.type || 'cash'),
+    name: cleanText('name'), institution: cleanText('institution'), amount: cleanNumber('amount'), rate: cleanNumber('rate'),
+    interestMethod: cleanText('interestMethod') || 'simple', startDate: cleanText('startDate'), maturityDate: cleanText('maturityDate'),
+    monthlyContribution: cleanNumber('monthlyContribution'), paymentDay: cleanNumber('paymentDay'), repaymentMethod: cleanText('repaymentMethod'),
+    rateNote: cleanText('rateNote'), targetAmount: cleanNumber('targetAmount'), memo: cleanText('memo'),
+  };
+  const status = $('#finance-form-status');
+  if (!item.name || !Number.isFinite(item.amount) || item.amount < 0) {
+    status.textContent = '항목명과 0원 이상의 금액을 확인해 주세요.';
+    status.className = 'finance-form-status error';
+    return;
+  }
+  if (item.startDate && item.maturityDate && item.maturityDate < item.startDate) {
+    status.textContent = '만기일은 가입일·대출일 이후로 입력해 주세요.';
+    status.className = 'finance-form-status error';
+    return;
+  }
+  const items = financeItems();
+  const next = fd.id ? items.map((x) => x.id === fd.id ? item : x) : [...items, item];
+  const btn = $('#finance-save');
+  btn.disabled = true;
+  btn.textContent = '저장 중…';
+  status.textContent = '클라우드에 저장하고 있어요…';
+  status.className = 'finance-form-status saving';
+  try {
+    await saveFinanceItems(next, fd.id ? '금융 항목을 수정했어요.' : '금융 항목을 추가했어요.');
+    financeStep = 0;
+  } catch (err) {
+    console.error('금융 항목 저장 실패:', err);
+    status.textContent = err?.code === 'permission-denied'
+      ? '저장 권한이 없습니다. 다시 로그인하거나 Firestore 규칙을 확인해 주세요.'
+      : `저장하지 못했습니다: ${err?.message || '알 수 없는 오류'}`;
+    status.className = 'finance-form-status error';
+    handleError(err);
+    btn.disabled = false;
+    btn.textContent = '다시 저장';
+  }
+}
+
 /* ───────────────────────── 설정 ───────────────────────── */
 function viewSettings() {
   const s = state.settings;
@@ -2625,6 +3202,30 @@ function bindEvents() {
       case 'close-excel-modal': closeExcelModal(); break;
       case 'edit-nickname': openNicknameModal(); break;
       case 'close-nickname-modal': closeNicknameModal(); break;
+      case 'finance-edit': editFinanceItem(id); break;
+      case 'finance-delete': deleteFinanceItem(id); break;
+      case 'finance-save': saveFinanceForm(); break;
+      case 'finance-next': nextFinanceStep(); break;
+      case 'finance-prev': showFinanceStep(financeStep - 1); break;
+      case 'finance-cancel': financeStep = 0; render(); break;
+      case 'finance-section': financeSection = ['assets', 'cashflow', 'projection'].includes(t.dataset.section) ? t.dataset.section : 'assets'; render(); break;
+      case 'projection-edit': editProjectionEvent(id); break;
+      case 'projection-delete': deleteProjectionEvent(id); break;
+      case 'projection-save': saveProjectionEvent(); break;
+      case 'projection-birth-save': saveProjectionBirthDate(); break;
+      case 'projection-cancel': render(); break;
+      case 'cashflow-prev': cashflowMonthShift(-1); break;
+      case 'cashflow-next': cashflowMonthShift(1); break;
+      case 'cashflow-edit': editCashflowEntry(id); break;
+      case 'cashflow-delete': deleteCashflowEntry(id); break;
+      case 'cashflow-save': saveCashflowEntry($('#cashflow-form')); break;
+      case 'cashflow-cancel': render(); break;
+      case 'cashflow-mode': cashflowMode = ['overview', 'income', 'expense'].includes(t.dataset.mode) ? t.dataset.mode : 'overview'; render(); break;
+      case 'fixed-edit': editFixedFlow(id); break;
+      case 'fixed-delete': deleteFixedFlow(id); break;
+      case 'fixed-save': saveFixedFlow(); break;
+      case 'fixed-import': $('#fixed-import-file').click(); break;
+      case 'fixed-cancel': render(); break;
       case 'toggle-theme': toggleTheme(); break;
       case 'toggle-nav': document.body.classList.toggle('nav-open'); break;
       case 'reload-app': e.preventDefault(); location.hash = '#/dashboard'; location.reload(); break;
@@ -2657,6 +3258,19 @@ function bindEvents() {
       return;
     }
     if (el.id === 'f-year') { state.filterYear = el.value; render(); }
+    else if (el.id === 'projection-years') {
+      if (!el.checkValidity()) { el.reportValidity(); return; }
+      projectionYears = Number(el.value);
+      localStorage.setItem('careernote-projection-years', String(projectionYears));
+      render();
+    }
+    else if (el.id === 'finance-kind') {
+      const type = $('#finance-type');
+      if (el.value === 'liability') type.value = 'loan';
+      else if (type.value === 'loan') type.value = 'cash';
+    }
+    else if (el.id === 'cashflow-kind') syncCashflowCategories();
+    else if (el.id === 'fixed-import-file' && el.files[0]) { importUserFixedExpenses(el.files[0]); el.value = ''; }
     else if (el.id === 'f-sort') { state.sort = el.value; render(); }
     else if (el.id === 'f-cat') { state.filterCat = el.value; render(); }
     else if (el.id === 'fld-ongoing') syncOngoing();
@@ -2683,6 +3297,9 @@ function bindEvents() {
       } catch (err) { btn.disabled = false; handleError(err); }
       return;
     }
+    if (e.target.id === 'projection-form') { await saveProjectionEvent(); return; }
+    if (e.target.id === 'cashflow-form') { await saveCashflowEntry(e.target); return; }
+    if (e.target.id === 'fixed-form') { await saveFixedFlow(); return; }
     if (e.target.id === 'record-form') saveRecord(e.target);
     if (e.target.id === 'app-form') {
       const fd = Object.fromEntries(new FormData(e.target));
@@ -2705,6 +3322,9 @@ function bindEvents() {
         toast('설정을 저장했어요.');
       } catch (err) { handleError(err); }
       btn.disabled = false;
+    }
+    if (e.target.id === 'finance-form') {
+      saveFinanceForm(e.target);
     }
     if (e.target.id === 'nickname-form') {
       const val = $('#nickname-input').value.trim();

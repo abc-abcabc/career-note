@@ -6,3 +6,6 @@ Thumbs.db
 .vercel
 hospital_import*.json
 reservation_import*.json
+
+# 로컬 브라우저 로그인 프로필 (올리지 않음)
+.career-note-login-profile/
