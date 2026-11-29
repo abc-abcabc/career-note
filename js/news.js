@@ -1,12 +1,18 @@
 import { esc } from './utils.js';
 
+// 카테고리별 Google 뉴스 검색어 (api/education.js 와 같게 유지)
 const topics = {
-  '교육부': '교육부', '교육청': '교육청 OR 교육감', '케리스': '케리스 OR 한국교육학술정보원',
-  '교총': '교총 OR 한국교원단체총연합회', '전교조': '전교조 OR 전국교직원노동조합',
-  '교사노조': '교사노조 OR 교사노동조합연맹 OR 초등교사노조',
+  '정책·제도': '교육부 OR 교육정책 OR 교육과정 개정',
+  '강원 교육': '강원교육청 OR 강원특별자치도교육청 OR 강원교총',
+  '교원단체': '교총 OR 전교조 OR 교사노조 OR 교사노동조합연맹',
+  '학교안전·교권': '학교폭력 OR 학교안전 OR 교권 OR 안전교육',
+  '수업': '수업 사례 OR 수업 혁신 OR 교과 수업 OR 수업 나눔 OR 학생 참여 수업',
+  'AI·에듀테크': 'AI 교육 OR 에듀테크 OR AI 교과서 OR 디지털 교육 OR 케리스',
+  '교육 현장': 'site:hangyo.com OR site:edupress.kr OR site:educhang.co.kr OR site:eduinnews.co.kr',
 };
 const feeds = [
-  { topic: '교육 현장', url: 'https://www.edpl.co.kr/rss/S1N1.xml' },
+  // 교육 현장: 교육플러스 RSS + 교육 전문지(Google 뉴스)
+  { topic: '교육 현장', url: 'https://www.edpl.co.kr/rss/S1N1.xml', rss: true },
   ...Object.entries(topics).map(([topic, query]) => ({
     topic, url: 'https://news.google.com/rss/search?hl=ko&gl=KR&ceid=KR:ko&q=' +
       encodeURIComponent(query + ' when:30d'),
@@ -19,20 +25,20 @@ let edition;
 let pending;
 
 const topicColors = {
-  '교육부': '#3b82f6', '교육청': '#06b6d4', '케리스': '#8b5cf6', '교총': '#f59e0b',
-  '전교조': '#ef4444', '교사노조': '#ec4899', '교육 현장': '#10b981',
+  '정책·제도': '#3b82f6', '강원 교육': '#06b6d4', '교원단체': '#f59e0b', '학교안전·교권': '#ef4444',
+  '수업': '#10b981', 'AI·에듀테크': '#8b5cf6', '교육 현장': '#64748b',
 };
 
 export function viewNews() {
   const date = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'full' }).format(new Date());
-  const buttons = ['', ...Object.keys(topics), '교육 현장'].map(topic =>
+  const buttons = ['', ...Object.keys(topics)].map(topic =>
     `<button type="button" class="chip${selected === topic ? ' active' : ''}" data-topic="${topic}" aria-pressed="${selected === topic}">${topic || '전체'}</button>`).join('');
   return `<header class="page-head" style="--c:#f59e0b">
     <div class="ph-icon">🗞️</div>
-    <div class="ph-text"><h1>교육뉴스</h1><p>${date} · 오늘 보도와 최근 30일 기관별 교육 이슈</p></div>
+    <div class="ph-text"><h1>교육뉴스</h1><p>${date} · 오늘 보도와 최근 30일 주제별 교육 이슈</p></div>
     <button type="button" class="btn btn-ghost" id="news-refresh">↻ 새로고침</button>
   </header>
-  <div id="news-topic" class="tag-row news-filters" role="group" aria-label="관심 기관">${buttons}</div>
+  <div id="news-topic" class="tag-row news-filters" role="group" aria-label="관심 주제">${buttons}</div>
   <div id="news-list" aria-live="polite"><div class="empty-mini"><span>🗞️</span>기사를 불러오는 중이에요…</div></div>`;
 }
 
@@ -44,8 +50,8 @@ function summarize(description) {
   return plain.length > 210 ? plain.slice(0, 209).trimEnd() + '…' : plain;
 }
 
-async function readFeed({ topic, url }) {
-  if (topic !== '교육 현장') {
+async function readFeed({ topic, url, rss }) {
+  if (!rss) {
     try {
       const response = await fetch('/api/education?topic=' + encodeURIComponent(topic), { signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error('feed');
@@ -73,7 +79,7 @@ async function readFeed({ topic, url }) {
   return data.items.flatMap(item => {
     if (!item.title || !/^https?:\/\/(?:news\.google\.com|(?:www\.)?edpl\.co\.kr)\//i.test(item.link) ||
         !/^\d{4}-\d{2}-\d{2}/.test(item.pubDate)) return [];
-    const search = topic !== '교육 현장';
+    const search = !rss;
     const split = search ? item.title.lastIndexOf(' - ') : -1;
     const title = split < 0 ? item.title : item.title.slice(0, split);
     const source = split >= 0 ? item.title.slice(split + 3) : search ? 'Google 뉴스' : '교육플러스';
@@ -101,7 +107,7 @@ function cards(today) {
   const available = edition.articles.filter(a => (!selected || a.topic === selected) && a.date >= cutoff && a.date <= today);
   // Reserve space for each institution before filling remaining slots by recency.
   const newest = (a, b) => b.date.localeCompare(a.date);
-  const priority = feeds.flatMap(({topic}) => available.filter(a => a.topic === topic).slice(0, 2));
+  const priority = Object.keys(topics).flatMap(topic => available.filter(a => a.topic === topic).slice(0, 2));
   const seen = new Set();
   const articles = [...priority, ...available.sort(newest)].filter(a => {
     if (seen.has(a.title) || seen.has(a.link)) return false;
