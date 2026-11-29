@@ -19,11 +19,14 @@ let edition;
 let pending;
 
 export function viewNews() {
-  return `<header class="page-head"><div class="ph-icon">📰</div><div class="ph-text">
-    <h1>오늘의 교육뉴스</h1><p>오늘 보도와 최근 30일의 기관별 교육 이슈</p></div></header>
-    <label>관심 기관 <select id="news-topic"><option value="">전체</option>${feeds.map(({topic}) =>
-      `<option ${topic === selected ? 'selected' : ''}>${topic}</option>`).join('')}</select></label>
-    <div id="news-list" class="stack" aria-live="polite">기사를 불러오는 중입니다.</div>`;
+  const date = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'full' }).format(new Date());
+  const buttons = ['', ...Object.keys(topics), '교육 현장'].map(topic =>
+    `<button type="button" data-topic="${topic}" aria-pressed="${selected === topic}">${topic || '전체'}</button>`).join('');
+  return `<section class="news-edition"><header class="news-mast">
+    <time>${date}</time><h1>오늘의 <strong>교육뉴스</strong></h1>
+    <p>오늘 보도와 최근 30일의 기관별 교육 이슈</p></header>
+    <div id="news-topic" class="news-filters" role="group" aria-label="관심 기관">${buttons}</div>
+    <div id="news-list" aria-live="polite">기사를 불러오는 중입니다.</div></section>`;
 }
 
 function summarize(description) {
@@ -103,11 +106,11 @@ function cards(today) {
   if (!articles.length) return notice + '<p class="card">최근 30일 동안 표시할 기사가 없습니다.</p>';
   return notice + articles.map((item, i) => {
     const group = item.date === today ? '오늘 보도' : '최근 이슈';
-    const heading = !i || (articles[i-1].date === today && item.date !== today) ? `<h2>${group}</h2>` : '';
-    return heading + `<article class="card news-story">
-    <div><small class="muted">${esc(item.topic)} · ${esc(item.source)} · ${esc(item.date)}</small>
-    <h2>${esc(item.title)}</h2>${item.summary ? `<p>${esc(item.summary)}</p>` : ''}</div>
-    <a class="btn btn-ghost" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer"
+    const heading = !i || (articles[i-1].date === today && item.date !== today) ? `<h2 class="news-section-title">${group}</h2>` : '';
+    return heading + `<article class="news-story">
+    <div><small><b>${esc(item.topic)}</b> ${esc(item.source)} · ${esc(item.date)}</small>
+    <h3>${esc(item.title)}</h3>${item.summary ? `<p>${esc(item.summary)}</p>` : ''}</div>
+    <a class="news-link" href="${esc(item.link)}" target="_blank" rel="noopener noreferrer"
        aria-label="${esc(item.title)} 원문 보기 (새 창)">원문 보기</a></article>`;
   }).join('');
 }
@@ -115,8 +118,12 @@ function cards(today) {
 export async function loadNews() {
   const list = document.getElementById('news-list');
   if (!list) return;
-  document.getElementById('news-topic').onchange = event => {
-    selected = event.target.value;
+  const filters = document.getElementById('news-topic');
+  filters.onclick = event => {
+    const button = event.target.closest('button[data-topic]');
+    if (!button) return;
+    selected = button.dataset.topic;
+    for (const choice of filters.children) choice.setAttribute('aria-pressed', String(choice === button));
     loadNews();
   };
   let failed = false;

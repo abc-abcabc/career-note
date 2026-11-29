@@ -1281,8 +1281,37 @@ button.hir-icon-btn:hover, button.hir-icon-btn:focus-visible { border-color: var
   .ch-hero .challenge-form .btn { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .ch-card.is-done::after, .ch-card.just-done, .ch-card.just-done .ch-emoji { animation: none; } }
-.news-story { display: flex; align-items: flex-start; gap: 1rem; justify-content: space-between; }
-.news-story h2 { margin: .45rem 0; }
-.news-story p { margin: 0; line-height: 1.65; }
-.news-story a { flex: none; }
-@media (max-width: 560px) { .news-story { flex-direction: column; } }
+.news-edition { max-width: 980px; margin-inline: auto; }
+.news-mast {
+  position: relative; isolation: isolate; overflow: hidden; padding: clamp(24px, 4vw, 48px);
+  border-radius: 20px; background: linear-gradient(115deg, #143935, #23554a); color: #fffdf3;
+}
+.news-mast::after {
+  content: ""; position: absolute; z-index: -1; inset: 0 0 0 48%; opacity: .35;
+  background: repeating-radial-gradient(ellipse at 115% 125%, transparent 0 17px, #a6cdb7 18px, transparent 19px 30px);
+  mask-image: linear-gradient(to right, transparent, black);
+}
+.news-mast time { color: #d2e9da; font-size: .86rem; font-weight: 600; }
+.news-mast h1 { margin: 1.1rem 0 .5rem; font: 500 clamp(2.1rem, 5vw, 3.8rem)/1.14 "Batang", "AppleMyungjo", serif; letter-spacing: -.055em; }
+.news-mast h1 strong { font-weight: 800; }
+.news-mast p { margin: 0; color: #e0eee6; font-size: .93rem; }
+.news-filters { display: flex; flex-wrap: wrap; gap: 7px; margin: 18px 0 25px; }
+.news-filters button, .news-link { min-height: 40px; padding: 7px 15px; border-radius: 24px; font: inherit; font-size: .88rem; font-weight: 600; }
+.news-filters button { cursor: pointer; background: var(--surface); border: 1px solid var(--border-2); color: var(--text-2); }
+.news-filters button:hover, .news-link:hover { background: var(--surface-3); }
+.news-filters button[aria-pressed="true"] { color: #fff; background: #24604f; border-color: #24604f; }
+.news-edition :is(button, a):focus-visible { outline: 3px solid #749eec; outline-offset: 3px; }
+.news-section-title { display: flex; align-items: center; gap: 14px; margin: 28px 0 4px; font-size: 1.16rem; }
+.news-section-title::after { content: ""; height: 2px; background: var(--border-2); flex: 1; }
+.news-story { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 22px 4px; border-bottom: 1px solid var(--border); }
+.news-story small { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--text-2); font-size: .83rem; }
+.news-story small b { background: #dfefe6; color: #245640; padding: 3px 8px; border-radius: 5px; }
+.news-story h3 { margin: .55rem 0 0; font-size: clamp(1.1rem, 2vw, 1.35rem); line-height: 1.5; letter-spacing: -.035em; word-break: keep-all; overflow-wrap: anywhere; }
+.news-story p { margin: .45rem 0 0; color: var(--text-2); line-height: 1.7; }
+.news-link { display: inline-flex; align-items: center; flex: none; border: 1px solid var(--border-2); color: var(--text); text-decoration: none; }
+@media (max-width: 560px) {
+  .news-filters { gap: 6px; }
+  .news-filters button { min-height: 44px; padding-inline: 13px; }
+  .news-story { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .news-link { min-height: 44px; }
+}
