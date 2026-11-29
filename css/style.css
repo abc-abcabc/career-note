@@ -1281,3 +1281,8 @@ button.hir-icon-btn:hover, button.hir-icon-btn:focus-visible { border-color: var
   .ch-hero .challenge-form .btn { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .ch-card.is-done::after, .ch-card.just-done, .ch-card.just-done .ch-emoji { animation: none; } }
+.news-story { display: flex; align-items: flex-start; gap: 1rem; justify-content: space-between; }
+.news-story h2 { margin: .45rem 0; }
+.news-story p { margin: 0; line-height: 1.65; }
+.news-story a { flex: none; }
+@media (max-width: 560px) { .news-story { flex-direction: column; } }

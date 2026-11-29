@@ -6,6 +6,7 @@ import {
 } from './utils.js';
 import { createFirebaseStore, createDemoStore } from './store.js';
 import { SAMPLE_RECORDS } from './sample.js';
+import { viewNews, loadNews } from './news.js';
 
 /* ───────────────────────── 상태 ───────────────────────── */
 const $ = (s, el = document) => el.querySelector(s);
@@ -148,11 +149,11 @@ function parseHash() {
   const [view, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (view === 'c' && arg === 'health') { state.growthView = 'health'; return { view: 'category', cat: 'dailylog' }; }
   if (view === 'c' && CATEGORY_MAP[arg]) return { view: 'category', cat: arg };
-  if (['dashboard', 'today', 'timeline', 'challenges', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
+  if (['dashboard', 'today', 'news', 'timeline', 'challenges', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
   return { view: 'dashboard', cat: null };
 }
 
-const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', timeline: '타임라인', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
+const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', news: '교육뉴스', timeline: '타임라인', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
 
 function viewChallenges() {
   const year = state.challengeYear;
@@ -577,6 +578,7 @@ function render() {
   const html = {
     dashboard: viewDashboard,
     today: viewToday,
+    news: viewNews,
     timeline: viewTimeline,
     challenges: viewChallenges,
     category: () => viewCategory(cat),
@@ -587,6 +589,7 @@ function render() {
   v.innerHTML = `<div class="view-inner">${html}</div>`;
   if (view === 'dashboard') runCountUps();
   if (view === 'today') maybeLoadCalendar();
+  if (view === 'news') loadNews();
 }
 
 const skeleton = () =>
