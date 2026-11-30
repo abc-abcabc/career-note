@@ -3564,6 +3564,41 @@ async function importJSON(file) {
 
 let parsedExcelRecords = [];
 
+/** 같은 연수 판별: 이수번호가 있으면 이수번호, 없으면 연수명+시작일 */
+const trainingKey = (r) => {
+  const cert = String(r.certNo || '').replace(/\s+/g, '');
+  return cert ? `c:${cert}` : `t:${String(r.title || '').replace(/\s+/g, '')}|${r.startDate || ''}`;
+};
+
+/** 엑셀 연수 가져오기: 이미 있는 연수는 새 값으로 고치고(잘못 저장된 시간 보정), 없는 것만 추가.
+ *  예전 가져오기로 생긴 중복(#엑셀가져오기 태그)은 하나만 남기고 지운다. */
+async function importTrainingRecords(list) {
+  const existing = new Map();
+  state.records.filter((r) => r.category === 'training').forEach((r) => {
+    const k = trainingKey(r);
+    if (!existing.has(k)) existing.set(k, []);
+    existing.get(k).push(r);
+  });
+  const fresh = [];
+  let updated = 0, removed = 0;
+  for (const d of list) {
+    const k = trainingKey(d);
+    const matches = existing.get(k);
+    if (!matches || !matches.length) { fresh.push(d); continue; }
+    existing.delete(k); // 엑셀 안에 같은 행이 두 번 있으면 두 번째는 새로 추가
+    const [keep, ...dups] = matches;
+    // 분류·태그·메모처럼 사용자가 바꿨을 수 있는 값은 두고, 엑셀에서 온 값만 덮어쓴다
+    const { tags, trainingCategory, ...fields } = d;
+    await store.update(keep.id, fields);
+    updated++;
+    for (const dup of dups) {
+      if ((dup.tags || []).includes('엑셀가져오기')) { await store.remove(dup.id); removed++; }
+    }
+  }
+  if (fresh.length) await store.importMany(fresh);
+  return { added: fresh.length, updated, removed };
+}
+
 function openExcelModal(list, filename) {
   parsedExcelRecords = list;
   const totalHours = sumBy(list, 'hours');
@@ -3572,7 +3607,7 @@ function openExcelModal(list, filename) {
   $('#excel-modal-body').innerHTML = `
     <div style="margin-bottom:14px;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px;font-size:13.5px;">
       💡 파일에서 <b>총 ${list.length}건</b>의 연수 이력을 찾았습니다. (합계: <b>${fmtNum(totalHours)}시간</b> / <b>${fmtNum(totalCredits)}학점</b>)<br>
-      아래 내용을 확인하신 후 [가져오기 실행]을 누르시면 내 연수 이력에 바로 등록됩니다.
+      아래 내용을 확인하신 후 [가져오기 실행]을 누르세요. 이미 등록된 연수(같은 이수번호)는 새로 추가하지 않고 이 값으로 고쳐집니다.
     </div>
     <div style="max-height:360px;overflow-y:auto;border:1px solid var(--border);border-radius:12px;">
       <table style="width:100%;border-collapse:collapse;font-size:13px;text-align:left;">
@@ -3932,10 +3967,10 @@ function bindEvents() {
     btn.disabled = true;
     btn.textContent = '가져오는 중…';
     try {
-      await store.importMany(parsedExcelRecords);
-      const count = parsedExcelRecords.length;
+      const { added, updated, removed } = await importTrainingRecords(parsedExcelRecords);
       closeExcelModal();
-      toast(`연수 이력 ${count}건을 성공적으로 등록했어요! 🎉`);
+      const parts = [added ? `새로 ${added}건 추가` : '', updated ? `기존 ${updated}건 최신 값으로 고침` : '', removed ? `중복 ${removed}건 정리` : ''].filter(Boolean);
+      toast(`연수 이력: ${parts.join(' · ') || '변경 없음'} 🎉`);
     } catch (err) {
       handleError(err);
       btn.disabled = false;
