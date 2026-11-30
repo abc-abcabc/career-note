@@ -537,11 +537,23 @@ function thUpdatedLabel(ms) {
   return sameDay ? `오늘 ${p2(d.getHours())}:${p2(d.getMinutes())}` : `${d.getMonth() + 1}월 ${d.getDate()}일`;
 }
 
+function thStatsHtml() {
+  const month = todayStr().slice(0, 7);
+  const thisMonth = state.thoughts.filter((t) => String(t.date || '').startsWith(month)).length;
+  const days = new Set(state.thoughts.map((t) => t.date).filter(Boolean));
+  let streak = 0;
+  let d = todayStr();
+  if (!days.has(d)) d = shiftDate(d, -1); // 오늘 아직 안 썼어도 어제까지 이어졌으면 유지
+  while (days.has(d)) { streak++; d = shiftDate(d, -1); }
+  const chip = (icon, label, val) => `<div class="th-stat"><span class="th-stat-ic">${icon}</span><span class="th-stat-k">${label}</span><b>${val}</b></div>`;
+  return `<div class="th-stats">${chip('📝', '전체', `${state.thoughts.length}편`)}${chip('🗓', '이번 달', `${thisMonth}편`)}${chip('🔥', '연속 기록', `${streak}일`)}</div>`;
+}
+
 function thListHtml() {
-  if (!state.thoughts.length) return '<p class="th-empty-list">아직 기록이 없어요.</p>';
+  if (!state.thoughts.length) return '<p class="muted sm th-empty-list">아직 기록이 없어요.<br>첫 생각을 남겨 보세요.</p>';
   const q = state.thinkingSearch.trim().toLowerCase();
   const list = thSorted().filter((t) => !q || `${t.title || ''} ${t.body || ''}`.toLowerCase().includes(q));
-  if (!list.length) return '<p class="th-empty-list">검색 결과가 없어요.</p>';
+  if (!list.length) return '<p class="muted sm th-empty-list">검색 결과가 없어요.</p>';
   let month = null;
   const out = [];
   for (const t of list) {
@@ -551,10 +563,11 @@ function thListHtml() {
       const [y, mm] = m.split('-');
       out.push(`<div class="th-month">${m ? `${y}년 ${Number(mm)}월` : '날짜 없음'}</div>`);
     }
-    const preview = String(t.body || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const preview = String(t.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
     out.push(`<button type="button" class="th-item${t.id === state.thinkingId ? ' active' : ''}" data-th-open="${esc(t.id)}">
+      <span class="th-item-date">${esc(thDateLabel(t.date))}</span>
       <span class="th-item-title${thTitle(t) ? '' : ' is-untitled'}">${esc(thTitle(t) || TH_UNTITLED)}</span>
-      <span class="th-item-meta">${esc(thDateLabel(t.date))}${preview ? ` · ${esc(preview)}` : ''}</span>
+      ${preview ? `<span class="th-item-preview">${esc(preview)}</span>` : ''}
     </button>`);
   }
   return out.join('');
@@ -564,39 +577,42 @@ function thEditorHtml() {
   const isNew = state.thinkingId === 'new';
   const t = isNew ? { title: '', body: '', date: todayStr() } : thCurrent();
   if (!t) {
-    return `<div class="th-blank">
-      <p>왼쪽에서 페이지를 고르거나<br>새 페이지를 만들어 생각을 기록해 보세요.</p>
-      <button type="button" class="th-new-inline" data-th="new">＋ 새 페이지</button>
-    </div>`;
+    return `<section class="card th-blank">
+      <div class="th-blank-ic">💭</div>
+      <h2>오늘은 어떤 생각을 했나요?</h2>
+      <p class="muted">왼쪽 목록에서 기록을 고르거나, 새 생각을 적어 보세요.<br>쓰는 동안 자동으로 저장돼요.</p>
+      <button type="button" class="btn btn-primary" data-th="new">＋ 새 생각 쓰기</button>
+    </section>`;
   }
   const body = String(t.body || '');
-  return `<article class="th-doc">
-    <div class="th-doc-bar">
-      <button type="button" class="th-back" data-th="back">‹ 목록</button>
-      <span class="th-status" id="th-status">${isNew ? '' : esc(thUpdatedLabel(tsOf(t.updatedAt)) ? `${thUpdatedLabel(tsOf(t.updatedAt))} 수정` : '')}</span>
-      <button type="button" class="th-icon" data-th="delete" title="페이지 삭제" aria-label="페이지 삭제"${isNew ? ' hidden' : ''}>🗑</button>
+  const upd = thUpdatedLabel(tsOf(t.updatedAt));
+  return `<section class="card th-editor">
+    <div class="th-editor-bar">
+      <button type="button" class="btn btn-ghost th-back" data-th="back">‹ 목록</button>
+      <input type="date" id="th-date" class="input th-date" value="${esc(t.date || todayStr())}" aria-label="날짜">
+      <span class="chip-sm th-status" id="th-status">${isNew ? '새 기록' : esc(upd ? `${upd} 저장` : '저장됨')}</span>
+      <span class="th-bar-gap"></span>
+      <span class="muted sm th-count" id="th-count">${body.length.toLocaleString()}자</span>
+      <button type="button" class="icon-btn sm danger" data-th="delete" title="삭제" aria-label="이 기록 삭제"${isNew ? ' hidden' : ''}>🗑</button>
     </div>
-    <textarea id="th-title" class="th-title" rows="1" maxlength="300" placeholder="${TH_UNTITLED}" aria-label="제목">${esc(thTitle(t))}</textarea>
-    <div class="th-props">
-      <label class="th-prop" for="th-date"><span class="th-prop-k">날짜</span><input type="date" id="th-date" class="th-date" value="${esc(t.date || todayStr())}"></label>
-      <span class="th-count" id="th-count">${body.length.toLocaleString()}자</span>
-    </div>
-    <textarea id="th-body" class="th-body" placeholder="자유롭게 생각을 적어 보세요…" aria-label="본문">${body.startsWith('\n') ? '\n' : ''}${esc(body)}</textarea>
-  </article>`;
+    <textarea id="th-title" class="th-title" rows="1" maxlength="300" placeholder="제목을 입력하세요" aria-label="제목">${esc(thTitle(t))}</textarea>
+    <textarea id="th-body" class="th-body" placeholder="떠오르는 생각을 자유롭게 적어 보세요…" aria-label="본문">${body.startsWith('\n') ? '\n' : ''}${esc(body)}</textarea>
+  </section>`;
 }
 
 function viewThinking() {
   if (state.thinkingId && state.thinkingId !== 'new' && !thCurrent()) state.thinkingId = null;
   const open = !!state.thinkingId;
-  return `<div class="th-wrap${open ? ' th-has-open' : ''}">
-    <aside class="th-side" aria-label="생각 목록">
-      <div class="th-side-head"><span>💭 Thinking</span><span class="th-side-count">${state.thoughts.length}</span></div>
-      <button type="button" class="th-new" data-th="new">＋ 새 페이지</button>
-      <input type="search" id="th-search" class="th-search" placeholder="검색" value="${esc(state.thinkingSearch)}" autocomplete="off" aria-label="생각 검색">
-      <div class="th-list" id="th-list">${thListHtml()}</div>
-    </aside>
-    <section class="th-main">${thEditorHtml()}</section>
-  </div>`;
+  return `<header class="page-head" style="--c:#a78bfa"><div class="ph-icon">💭</div><div class="ph-text"><h1>Thinking</h1><p>떠오르는 생각을 일기처럼 기록해요. 나만 볼 수 있고, 자동으로 저장돼요.</p></div>
+      <button type="button" class="btn btn-primary th-head-new" data-th="new">＋ 새 생각</button></header>
+    ${thStatsHtml()}
+    <div class="th-wrap${open ? ' th-has-open' : ''}">
+      <aside class="card th-side" aria-label="생각 목록">
+        <input type="search" id="th-search" class="input th-search" placeholder="🔍 생각 검색" value="${esc(state.thinkingSearch)}" autocomplete="off" aria-label="생각 검색">
+        <div class="th-list" id="th-list">${thListHtml()}</div>
+      </aside>
+      <div class="th-main">${thEditorHtml()}</div>
+    </div>`;
 }
 
 function thAutosize(el) {
@@ -613,8 +629,8 @@ function setThStatus(text) { const el = $('#th-status'); if (el) el.textContent 
 function refreshThList() {
   const el = $('#th-list');
   if (el) el.innerHTML = thListHtml();
-  const c = $('.th-side-count');
-  if (c) c.textContent = state.thoughts.length;
+  const st = $('.th-stats');
+  if (st) st.outerHTML = thStatsHtml();
 }
 const thinkingOnScreen = () => state.route.view === 'thinking' && !!$('#th-list');
 
@@ -643,7 +659,7 @@ async function thFlush() {
       const id = newThId();
       state.thinkingId = id;
       state.thoughts = [...state.thoughts, { id, category: THINKING_CAT, ...data, createdAt: Date.now(), updatedAt: Date.now() }];
-      $('.th-doc [data-th="delete"]')?.removeAttribute('hidden');
+      $('.th-editor [data-th="delete"]')?.removeAttribute('hidden');
       refreshThList();
       setThStatus('저장 중…');
       await store.set(id, { category: THINKING_CAT, ...data });
