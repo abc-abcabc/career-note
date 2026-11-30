@@ -792,6 +792,8 @@ const state = {
   thoughts: [],
   thinkingId: null,
   thinkingSearch: '',
+  thinkingDate: todayStr(),
+  thinkingMonth: todayStr().slice(0, 7),
   resume: { cats: CATEGORIES.filter((c) => !['dailylog', 'health', 'hospital', 'reservation'].includes(c.id)).map((c) => c.id), from: '', to: '', desc: false, profile: true },
   modal: { cat: null, record: null, fromPicker: false },
 };
@@ -1264,104 +1266,142 @@ function bindTodayEvents() {
   }, true);
 }
 
-/* ───────────────────────── Thinking (생각 기록 · Notion 스타일) ───────────────────────── */
-// 데이터: records 컬렉션에 category 'thinking' 으로 저장 { title, body, date }.
+/* ───────────────────────── Thinking (생각 기록 · 일기) ───────────────────────── */
+// 데이터: records 컬렉션에 category 'thinking'
+//   { body, date: 'YYYY-MM-DD', time: 'HH:MM', createdMs, title(목록·보안규칙용 자동 요약), autoTitle: true }
 // 구독 시 state.records 에서 분리해 state.thoughts 로 보관 → 타임라인·대시보드·이력서에 나오지 않음.
 const THINKING_CAT = 'thinking';
 const TH_UNTITLED = '제목 없음';
-let thTimer = null;
 let thDirty = false;
-let thFocusTitle = false;
+let thFocusBody = false;
 
 const newThId = () => crypto.randomUUID().replace(/-/g, '').slice(0, 20);
 const thCurrent = () => state.thoughts.find((t) => t.id === state.thinkingId) || null;
-const thTitle = (t) => (t?.title && t.title !== TH_UNTITLED ? t.title : '');
-const thSorted = () => [...state.thoughts].sort((a, b) =>
-  String(b.date || '').localeCompare(String(a.date || '')) || tsOf(b.createdAt) - tsOf(a.createdAt));
+const thMs = (t) => Number(t?.createdMs) || tsOf(t?.createdAt) || 0;
+const thIsMobile = () => !!window.matchMedia?.('(max-width: 960px)').matches;
+/** 예전(제목 칸이 있던) 기록은 제목을 본문 첫 줄로 합쳐서 보여줌 — 내용 손실 없음 */
+function thText(t) {
+  const body = String(t?.body || '');
+  const title = String(t?.title || '').trim();
+  if (t?.autoTitle || !title || title === TH_UNTITLED || body.trim().startsWith(title)) return body;
+  return body ? `${title}\n\n${body}` : title;
+}
+const thSummary = (text) => (String(text).split('\n').find((l) => l.trim()) || '').trim().slice(0, 60);
+function thTimeOf(t) {
+  if (t?.time) return t.time;
+  const ms = thMs(t);
+  if (!ms) return '';
+  const d = new Date(ms);
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
 function thDateLabel(s) {
   if (!s) return '';
   const [y, m, d] = s.split('-').map(Number);
   return `${y !== THIS_YEAR ? `${y}. ` : ''}${m}월 ${d}일`;
 }
-function thUpdatedLabel(ms) {
-  if (!ms) return '';
-  const d = new Date(ms);
-  const sameDay = d.toDateString() === new Date().toDateString();
-  return sameDay ? `오늘 ${p2(d.getHours())}:${p2(d.getMinutes())}` : `${d.getMonth() + 1}월 ${d.getDate()}일`;
-}
+const thDayLabel = (ds) => dateLabel(ds).replace(/^\d+년 /, '');
+const thDayList = (date) => state.thoughts.filter((t) => t.date === date).sort((a, b) => thMs(a) - thMs(b));
 
 function thStatsHtml() {
-  const month = todayStr().slice(0, 7);
-  const thisMonth = state.thoughts.filter((t) => String(t.date || '').startsWith(month)).length;
   const days = new Set(state.thoughts.map((t) => t.date).filter(Boolean));
+  const month = todayStr().slice(0, 7);
+  const monthDays = [...days].filter((d) => d.startsWith(month)).length;
   let streak = 0;
   let d = todayStr();
   if (!days.has(d)) d = shiftDate(d, -1); // 오늘 아직 안 썼어도 어제까지 이어졌으면 유지
   while (days.has(d)) { streak++; d = shiftDate(d, -1); }
   const chip = (icon, label, val) => `<div class="th-stat"><span class="th-stat-ic">${icon}</span><span class="th-stat-k">${label}</span><b>${val}</b></div>`;
-  return `<div class="th-stats">${chip('📝', '전체', `${state.thoughts.length}편`)}${chip('🗓', '이번 달', `${thisMonth}편`)}${chip('🔥', '연속 기록', `${streak}일`)}</div>`;
+  return `<div class="th-stats">${chip('📝', '전체 기록', `${state.thoughts.length}개`)}${chip('🗓', '이번 달 기록한 날', `${monthDays}일`)}${chip('🔥', '연속 기록', `${streak}일`)}</div>`;
+}
+
+function thCalHtml() {
+  const [y, m] = state.thinkingMonth.split('-').map(Number);
+  const first = new Date(y, m - 1, 1).getDay();
+  const last = new Date(y, m, 0).getDate();
+  const counts = {};
+  state.thoughts.forEach((t) => { if (t.date) counts[t.date] = (counts[t.date] || 0) + 1; });
+  const today = todayStr();
+  const cells = [];
+  for (let i = 0; i < first; i++) cells.push('<span class="th-cal-cell is-pad"></span>');
+  for (let d = 1; d <= last; d++) {
+    const ds = `${y}-${p2(m)}-${p2(d)}`;
+    const n = counts[ds] || 0;
+    const dow = (first + d - 1) % 7;
+    const cls = ['th-cal-cell', n && 'has', ds === today && 'is-today', ds === state.thinkingDate && 'is-sel', dow === 0 && 'is-sun', dow === 6 && 'is-sat', ds > today && 'is-future'].filter(Boolean).join(' ');
+    cells.push(`<button type="button" class="${cls}" data-th-day="${ds}" aria-label="${m}월 ${d}일${n ? `, 기록 ${n}개` : ''}"><span class="th-cal-num">${d}</span><span class="th-cal-dots">${'<i></i>'.repeat(Math.min(n, 3))}</span></button>`);
+  }
+  const monthDays = Object.keys(counts).filter((k) => k.startsWith(state.thinkingMonth)).length;
+  return `<div class="th-cal-head">
+      <button type="button" class="icon-btn sm" data-th="month-prev" aria-label="이전 달">‹</button>
+      <strong>${y}년 ${m}월</strong>
+      <button type="button" class="icon-btn sm" data-th="month-next" aria-label="다음 달">›</button>
+      <span class="th-bar-gap"></span>
+      <button type="button" class="btn btn-ghost th-cal-today" data-th="today">오늘</button>
+    </div>
+    <div class="th-cal-grid">${TD_DOW.map((w, i) => `<span class="th-cal-dow${i === 0 ? ' is-sun' : ''}${i === 6 ? ' is-sat' : ''}">${w}</span>`).join('')}${cells.join('')}</div>
+    <p class="muted sm th-cal-foot">이번 달 <b>${monthDays}</b>일 기록했어요</p>`;
+}
+
+function thEntryBtn(t, showDate) {
+  const text = thText(t).replace(/\s+/g, ' ').trim();
+  return `<button type="button" class="th-item${t.id === state.thinkingId ? ' active' : ''}" data-th-open="${esc(t.id)}">
+      <span class="th-item-date">${showDate ? `${esc(thDateLabel(t.date))} · ` : ''}${esc(thTimeOf(t) || '시간 없음')}</span>
+      <span class="th-item-preview">${text ? esc(text.slice(0, 160)) : '(빈 기록)'}</span>
+    </button>`;
 }
 
 function thListHtml() {
-  if (!state.thoughts.length) return '<p class="muted sm th-empty-list">아직 기록이 없어요.<br>첫 생각을 남겨 보세요.</p>';
   const q = state.thinkingSearch.trim().toLowerCase();
-  const list = thSorted().filter((t) => !q || `${t.title || ''} ${t.body || ''}`.toLowerCase().includes(q));
-  if (!list.length) return '<p class="muted sm th-empty-list">검색 결과가 없어요.</p>';
-  let month = null;
-  const out = [];
-  for (const t of list) {
-    const m = String(t.date || '').slice(0, 7);
-    if (m !== month) {
-      month = m;
-      const [y, mm] = m.split('-');
-      out.push(`<div class="th-month">${m ? `${y}년 ${Number(mm)}월` : '날짜 없음'}</div>`);
-    }
-    const preview = String(t.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    out.push(`<button type="button" class="th-item${t.id === state.thinkingId ? ' active' : ''}" data-th-open="${esc(t.id)}">
-      <span class="th-item-date">${esc(thDateLabel(t.date))}</span>
-      <span class="th-item-title${thTitle(t) ? '' : ' is-untitled'}">${esc(thTitle(t) || TH_UNTITLED)}</span>
-      ${preview ? `<span class="th-item-preview">${esc(preview)}</span>` : ''}
-    </button>`);
+  if (q) {
+    const hits = state.thoughts.filter((t) => thText(t).toLowerCase().includes(q))
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || thMs(a) - thMs(b));
+    return `<div class="th-list-head"><strong>검색 결과</strong><span class="chip-sm">${hits.length}개</span></div>
+      ${hits.length ? hits.map((t) => thEntryBtn(t, true)).join('') : '<p class="muted sm th-empty-list">검색 결과가 없어요.</p>'}`;
   }
-  return out.join('');
+  const list = thDayList(state.thinkingDate);
+  return `<div class="th-list-head"><strong>${esc(thDayLabel(state.thinkingDate))}</strong>${list.length ? `<span class="chip-sm">${list.length}개</span>` : ''}<span class="th-bar-gap"></span><button type="button" class="btn btn-ghost th-day-new" data-th="new">＋ 새 기록</button></div>
+    ${list.length ? list.map((t) => thEntryBtn(t, false)).join('') : '<p class="muted sm th-empty-list">이 날의 기록이 없어요.</p>'}`;
 }
 
 function thEditorHtml() {
   const isNew = state.thinkingId === 'new';
-  const t = isNew ? { title: '', body: '', date: todayStr() } : thCurrent();
+  const t = isNew ? { body: '', date: state.thinkingDate } : thCurrent();
   if (!t) {
+    const n = thDayList(state.thinkingDate).length;
     return `<section class="card th-blank">
       <div class="th-blank-ic">💭</div>
-      <h2>오늘은 어떤 생각을 했나요?</h2>
-      <p class="muted">왼쪽 목록에서 기록을 고르거나, 새 생각을 적어 보세요.<br>쓰는 동안 자동으로 저장돼요.</p>
-      <button type="button" class="btn btn-primary" data-th="new">＋ 새 생각 쓰기</button>
+      <h2>${esc(thDayLabel(state.thinkingDate))}</h2>
+      <p class="muted">${n ? `이 날 기록이 ${n}개 있어요. 목록에서 골라 보거나 새로 적어 보세요.` : '이 날의 생각을 적어 보세요.<br>하루에 여러 개 기록할 수 있어요.'}</p>
+      <button type="button" class="btn btn-primary" data-th="new">＋ 새 기록 쓰기</button>
     </section>`;
   }
-  const body = String(t.body || '');
-  const upd = thUpdatedLabel(tsOf(t.updatedAt));
+  const text = thText(t);
   return `<section class="card th-editor">
     <div class="th-editor-bar">
-      <button type="button" class="btn btn-ghost th-back" data-th="back">‹ 목록</button>
-      <input type="date" id="th-date" class="input th-date" value="${esc(t.date || todayStr())}" aria-label="날짜">
-      <span class="chip-sm th-status" id="th-status">${isNew ? '새 기록' : esc(upd ? `${upd} 저장` : '저장됨')}</span>
+      <button type="button" class="btn btn-ghost th-back" data-th="back">‹ 달력</button>
+      <input type="date" id="th-date" class="input th-date" value="${esc(t.date || state.thinkingDate)}" aria-label="날짜">
+      ${isNew ? '' : `<span class="muted sm th-time">🕒 ${esc(thTimeOf(t))}</span>`}
+      <span class="chip-sm th-status" id="th-status">${isNew ? '새 기록' : '저장됨'}</span>
       <span class="th-bar-gap"></span>
-      <span class="muted sm th-count" id="th-count">${body.length.toLocaleString()}자</span>
-      <button type="button" class="icon-btn sm danger" data-th="delete" title="삭제" aria-label="이 기록 삭제"${isNew ? ' hidden' : ''}>🗑</button>
+      <span class="muted sm th-count" id="th-count">${text.length.toLocaleString()}자</span>
+      ${isNew ? '' : '<button type="button" class="icon-btn sm danger" data-th="delete" title="삭제" aria-label="이 기록 삭제">🗑</button>'}
+      <button type="button" class="btn btn-primary th-save" id="th-save" data-th="save">저장</button>
     </div>
-    <textarea id="th-title" class="th-title" rows="1" maxlength="300" placeholder="제목을 입력하세요" aria-label="제목">${esc(thTitle(t))}</textarea>
-    <textarea id="th-body" class="th-body" placeholder="떠오르는 생각을 자유롭게 적어 보세요…" aria-label="본문">${body.startsWith('\n') ? '\n' : ''}${esc(body)}</textarea>
+    <textarea id="th-body" class="th-body" placeholder="떠오르는 생각을 자유롭게 적고 [저장]을 눌러 주세요…" aria-label="생각 기록">${text.startsWith('\n') ? '\n' : ''}${esc(text)}</textarea>
+    <p class="muted sm th-hint">Ctrl + S 로도 저장할 수 있어요.</p>
   </section>`;
 }
 
 function viewThinking() {
   if (state.thinkingId && state.thinkingId !== 'new' && !thCurrent()) state.thinkingId = null;
   const open = !!state.thinkingId;
-  return `<header class="page-head" style="--c:#a78bfa"><div class="ph-icon">💭</div><div class="ph-text"><h1>Thinking</h1><p>떠오르는 생각을 일기처럼 기록해요. 나만 볼 수 있고, 자동으로 저장돼요.</p></div>
-      <button type="button" class="btn btn-primary th-head-new" data-th="new">＋ 새 생각</button></header>
+  return `<header class="page-head" style="--c:#a78bfa"><div class="ph-icon">💭</div><div class="ph-text"><h1>Thinking</h1><p>떠오르는 생각을 일기처럼 기록해요. 나만 볼 수 있어요.</p></div>
+      <button type="button" class="btn btn-primary th-head-new" data-th="new">＋ 새 기록</button></header>
     ${thStatsHtml()}
     <div class="th-wrap${open ? ' th-has-open' : ''}">
-      <aside class="card th-side" aria-label="생각 목록">
-        <input type="search" id="th-search" class="input th-search" placeholder="🔍 생각 검색" value="${esc(state.thinkingSearch)}" autocomplete="off" aria-label="생각 검색">
+      <aside class="card th-side" aria-label="달력과 기록 목록">
+        <div class="th-cal" id="th-cal">${thCalHtml()}</div>
+        <input type="search" id="th-search" class="input th-search" placeholder="🔍 모든 기록에서 검색" value="${esc(state.thinkingSearch)}" autocomplete="off" aria-label="생각 검색">
         <div class="th-list" id="th-list">${thListHtml()}</div>
       </aside>
       <div class="th-main">${thEditorHtml()}</div>
@@ -1374,12 +1414,20 @@ function thAutosize(el) {
   el.style.height = `${el.scrollHeight}px`;
 }
 function afterThinkingRender() {
-  thAutosize($('#th-title'));
-  thAutosize($('#th-body'));
-  if (thFocusTitle) { thFocusTitle = false; $('#th-title')?.focus(); }
+  const b = $('#th-body');
+  thAutosize(b);
+  if (thFocusBody && b) { thFocusBody = false; b.focus(); b.setSelectionRange(b.value.length, b.value.length); }
 }
-function setThStatus(text) { const el = $('#th-status'); if (el) el.textContent = text; }
+function setThStatus(text, dirty = false) {
+  const el = $('#th-status');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('is-dirty', dirty);
+}
+/** 왼쪽(달력·목록)과 요약만 다시 그림 — 쓰고 있는 편집기는 건드리지 않음 */
 function refreshThList() {
+  const cal = $('#th-cal');
+  if (cal) cal.innerHTML = thCalHtml();
   const el = $('#th-list');
   if (el) el.innerHTML = thListHtml();
   const st = $('.th-stats');
@@ -1387,122 +1435,147 @@ function refreshThList() {
 }
 const thinkingOnScreen = () => state.route.view === 'thinking' && !!$('#th-list');
 
-function thQueue() {
-  thDirty = true;
-  setThStatus('입력 중…');
-  clearTimeout(thTimer);
-  thTimer = setTimeout(thFlush, 800);
-}
-async function thFlush() {
-  clearTimeout(thTimer);
-  thTimer = null;
-  if (!thDirty) return;
-  thDirty = false;
-  const tEl = $('#th-title');
+async function thSave({ quiet = false } = {}) {
   const bEl = $('#th-body');
-  if (!tEl || !bEl) return;
-  const title = tEl.value.replace(/\s*\n\s*/g, ' ').trim().slice(0, 300);
-  const body = bEl.value;
-  const date = $('#th-date')?.value || todayStr();
-  const data = { title: title || TH_UNTITLED, body, date };
+  if (!bEl) return true;
+  const body = bEl.value.replace(/\s+$/, '');
+  const date = $('#th-date')?.value || state.thinkingDate || todayStr();
+  if (!body.trim()) { if (!quiet) { toast('내용을 입력해 주세요.', 'error'); bEl.focus(); } return false; }
+  const data = { body, date, title: thSummary(body) || '생각', autoTitle: true };
+  const btn = $('#th-save');
+  if (btn) btn.disabled = true;
+  setThStatus('저장 중…');
   try {
     if (state.thinkingId === 'new') {
-      if (!title && !body.trim()) { setThStatus(''); return; }
-      // id를 미리 만들어 두어 저장 응답 전에 화면이 다시 그려져도 같은 페이지를 유지
+      // id를 미리 만들어 두어 저장 응답 전에 화면이 다시 그려져도 같은 기록을 유지
       const id = newThId();
+      const now = new Date();
+      const full = { category: THINKING_CAT, ...data, time: `${p2(now.getHours())}:${p2(now.getMinutes())}`, createdMs: now.getTime() };
       state.thinkingId = id;
-      state.thoughts = [...state.thoughts, { id, category: THINKING_CAT, ...data, createdAt: Date.now(), updatedAt: Date.now() }];
-      $('.th-editor [data-th="delete"]')?.removeAttribute('hidden');
-      refreshThList();
-      setThStatus('저장 중…');
-      await store.set(id, { category: THINKING_CAT, ...data });
+      state.thoughts = [...state.thoughts, { id, ...full }];
+      thDirty = false;
+      await store.set(id, full);
     } else {
       const cur = thCurrent();
-      if (!cur) return;
-      if (cur.title === data.title && cur.body === data.body && cur.date === data.date) { setThStatus('저장됨'); return; }
+      if (!cur) return true;
       Object.assign(cur, data);
-      refreshThList();
-      setThStatus('저장 중…');
+      thDirty = false;
       await store.update(cur.id, data);
     }
-    setThStatus('저장됨');
+    state.thinkingDate = date;
+    state.thinkingMonth = date.slice(0, 7);
+    if (!quiet && state.route.view === 'thinking') { thFocusBody = true; render(); toast('저장했어요.'); }
+    return true;
   } catch (err) {
-    setThStatus('저장 실패');
+    thDirty = true;
+    setThStatus('저장 실패', true);
     handleError(err);
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
+/** 저장 안 한 내용이 있으면 물어보고 저장 — 이동해도 되면 true */
+async function thGuard() {
+  if (!thDirty) return true;
+  if (!$('#th-body')?.value.trim()) { thDirty = false; return true; }
+  const ok = await confirmDialog('저장하지 않은 내용이 있어요', '지금 저장하고 이동할까요? (취소하면 계속 쓸 수 있어요)', '저장하고 이동');
+  if (!ok) return false;
+  return thSave({ quiet: true });
+}
+
 async function thOpen(id) {
-  await thFlush();
+  if (!(await thGuard())) return;
   state.thinkingId = id;
-  thFocusTitle = id === 'new';
+  if (id === 'new') thFocusBody = true;
+  else {
+    const t = thCurrent();
+    if (t?.date) { state.thinkingDate = t.date; state.thinkingMonth = t.date.slice(0, 7); }
+  }
   render();
-  window.scrollTo(0, 0);
-  $('#main').scrollTo?.(0, 0);
+  if (thIsMobile()) { window.scrollTo(0, 0); $('#main').scrollTo?.(0, 0); }
+}
+async function thPickDay(ds) {
+  if (!(await thGuard())) return;
+  state.thinkingDate = ds;
+  state.thinkingMonth = ds.slice(0, 7);
+  state.thinkingSearch = '';
+  const list = thDayList(ds);
+  // 데스크톱: 그날 마지막 기록을 바로 열기 / 모바일: 목록을 먼저 보여 줌
+  state.thinkingId = !thIsMobile() && list.length ? list[list.length - 1].id : null;
+  render();
+}
+function thShiftMonth(n) {
+  const [y, m] = state.thinkingMonth.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  state.thinkingMonth = `${d.getFullYear()}-${p2(d.getMonth() + 1)}`;
+  const cal = $('#th-cal');
+  if (cal) cal.innerHTML = thCalHtml();
 }
 async function thDelete() {
   const cur = thCurrent();
   if (!cur) return;
-  const ok = await confirmDialog('페이지를 삭제할까요?', `“${thTitle(cur) || TH_UNTITLED}” 페이지가 영구적으로 삭제됩니다.`);
+  const ok = await confirmDialog('이 기록을 삭제할까요?', `${thDateLabel(cur.date)} ${thTimeOf(cur)} 기록이 영구적으로 삭제됩니다.`);
   if (!ok) return;
-  clearTimeout(thTimer);
-  thDirty = false;
   try {
     await store.remove(cur.id);
     state.thoughts = state.thoughts.filter((t) => t.id !== cur.id);
     state.thinkingId = null;
+    thDirty = false;
     render();
     toast('삭제했어요.');
   } catch (err) { handleError(err); }
 }
 
 function bindThinkingEvents() {
-  // 화면 전환(hashchange) 전에 먼저 저장 — bindEvents의 hashchange 리스너보다 먼저 등록됨
-  window.addEventListener('hashchange', () => { if (thDirty) thFlush(); });
-  window.addEventListener('beforeunload', (e) => { if (thDirty) { thFlush(); e.preventDefault(); e.returnValue = ''; } });
+  // 다른 탭으로 이동할 때 저장 안 한 내용은 자동 저장 (bindEvents의 hashchange 리스너보다 먼저 실행됨)
+  window.addEventListener('hashchange', () => {
+    // 모바일에서 탭에 다시 들어오면 달력부터 보여 줌
+    if (location.hash.startsWith('#/thinking') && thIsMobile() && !thDirty) state.thinkingId = null;
+    if (thDirty) thSave({ quiet: true }).then((ok) => { if (ok) toast('Thinking 기록을 저장했어요.'); });
+  });
+  window.addEventListener('beforeunload', (e) => { if (thDirty) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('click', (e) => {
     const item = e.target.closest?.('[data-th-open]');
     if (item) { thOpen(item.dataset.thOpen); return; }
+    const day = e.target.closest?.('[data-th-day]');
+    if (day) { thPickDay(day.dataset.thDay); return; }
     const btn = e.target.closest?.('[data-th]');
     if (!btn) return;
     const act = btn.dataset.th;
     if (act === 'new') thOpen('new');
-    else if (act === 'back') { thFlush(); state.thinkingId = null; render(); }
+    else if (act === 'save') thSave();
     else if (act === 'delete') thDelete();
+    else if (act === 'month-prev') thShiftMonth(-1);
+    else if (act === 'month-next') thShiftMonth(1);
+    else if (act === 'today') thPickDay(todayStr());
+    else if (act === 'back') thGuard().then((ok) => { if (ok) { state.thinkingId = null; render(); } });
   });
   document.addEventListener('input', (e) => {
     const el = e.target;
-    if (el.id === 'th-title' || el.id === 'th-body') {
+    if (el.id === 'th-body') {
       thAutosize(el);
-      if (el.id === 'th-body') { const c = $('#th-count'); if (c) c.textContent = `${el.value.length.toLocaleString()}자`; }
-      thQueue();
+      const c = $('#th-count');
+      if (c) c.textContent = `${el.value.length.toLocaleString()}자`;
+      thDirty = true;
+      setThStatus('저장 안 됨', true);
     } else if (el.id === 'th-search') {
       state.thinkingSearch = el.value;
-      refreshThList();
+      const l = $('#th-list');
+      if (l) l.innerHTML = thListHtml();
     }
   });
   document.addEventListener('change', (e) => {
-    if (e.target.id === 'th-date') { thDirty = true; thFlush(); }
-  });
-  document.addEventListener('focusout', (e) => {
-    if ((e.target.id === 'th-title' || e.target.id === 'th-body') && thDirty) thFlush();
+    if (e.target.id === 'th-date') { thDirty = true; setThStatus('저장 안 됨', true); }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.target.id === 'th-title' && e.key === 'Enter' && !e.isComposing) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && state.route.view === 'thinking' && $('#th-body')) {
       e.preventDefault();
-      const b = $('#th-body');
-      b?.focus();
-      b?.setSelectionRange(0, 0);
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && state.route.view === 'thinking') {
-      e.preventDefault();
-      thDirty = true;
-      thFlush();
+      thSave();
     }
   });
-  window.addEventListener('resize', () => {
-    if (state.route.view === 'thinking') { thAutosize($('#th-title')); thAutosize($('#th-body')); }
-  });
+  window.addEventListener('resize', () => { if (state.route.view === 'thinking') thAutosize($('#th-body')); });
 }
 
 /* ───────────────────────── 내 웹앱 (외부 링크) ───────────────────────── */
