@@ -893,6 +893,13 @@ button.hir-icon-btn:hover, button.hir-icon-btn:focus-visible { border-color: var
 .fi-amount { font-family: var(--font-num); font-size: 14px; }
 .fi-interest { grid-column: 3; color: var(--muted); font-size: 10.5px; text-align: right; white-space: nowrap; }
 .fi-actions { display: flex; gap: 2px; }
+.fi-inline { cursor: text; border-radius: 6px; padding: 2px 4px; margin: -2px -4px; transition: background .15s; }
+.fi-inline:hover, .fi-inline:focus-visible { background: color-mix(in srgb, var(--text, #888) 8%, transparent); outline: none; }
+.fi-main strong.fi-inline { display: inline-block; max-width: 100%; }
+.fi-amount.fi-inline { display: inline-flex; align-items: center; gap: 4px; justify-self: end; }
+.fi-inline-input { height: 30px; padding: 4px 8px; font: inherit; min-width: 0; width: 180px; }
+.fi-inline-input.amount { width: 140px; text-align: right; font-family: var(--font-num); }
+.fi-inline-unit { font-size: 13px; color: var(--muted); }
 .finance-empty { text-align: center; color: var(--muted); padding: 40px 16px; border: 1px dashed var(--border-2); border-radius: 14px; }
 @media (max-width: 1180px) { .finance-insights { grid-template-columns: 1fr 1fr; } .finance-layout { grid-template-columns: 1fr; } .finance-form { position: static; } }
 @media (max-width: 700px) { .finance-stats, .finance-insights { grid-template-columns: 1fr; } .finance-form-grid { grid-template-columns: 1fr; } .allocation { grid-template-columns: 1fr; justify-items: center; } .allocation-list { width: 100%; } .finance-item, .finance-item-rich { grid-template-columns: 40px 1fr auto; } .fi-amount, .fi-interest { grid-column: 2; text-align: left; } .fi-actions { grid-row: 1 / span 3; grid-column: 3; } }

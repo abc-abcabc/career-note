@@ -2489,12 +2489,12 @@ function viewFinance() {
     const projected = item.kind === 'liability' ? num(item.amount) * num(item.rate) / 1200 : maturityEstimate(item);
     return `<article class="finance-item finance-item-rich">
       <span class="fi-icon" style="--fc:${meta.color}">${item.kind === 'liability' ? '↓' : '↑'}</span>
-      <div class="fi-main"><strong>${esc(item.name)}</strong><span>${esc(financeMetaLine(item))}</span>
+      <div class="fi-main"><strong class="fi-inline" data-action="finance-inline" data-id="${esc(item.id)}" data-field="name" role="button" tabindex="0" title="클릭해서 이름 수정">${esc(item.name)}</strong><span>${esc(financeMetaLine(item))}</span>
         <div class="fi-chips">${item.maturityDate ? `<em class="${dday !== null && dday <= 30 ? 'urgent' : ''}">${dday < 0 ? '만기 지남' : `D-${dday}`}</em>` : ''}${item.kind === 'liability' && item.repaymentMethod ? `<em>${esc(item.repaymentMethod)}</em>` : ''}${item.type === 'savings' && num(item.monthlyContribution) ? `<em>월 ${won(item.monthlyContribution)}</em>` : ''}</div>
         ${num(item.targetAmount) > 0 && item.kind !== 'liability' ? `<div class="fi-progress"><span style="width:${Math.min(100, num(item.amount) / num(item.targetAmount) * 100)}%"></span></div><small class="fi-goal">목표 ${won(item.targetAmount)} · ${Math.min(100, Math.round(num(item.amount) / num(item.targetAmount) * 100))}%</small>` : ''}
         ${item.memo ? `<p>${esc(item.memo)}</p>` : ''}
       </div>
-      <b class="fi-amount ${item.kind === 'liability' ? 'debt' : ''}">${item.kind === 'liability' ? '−' : ''}${won(item.amount)}</b>
+      <b class="fi-amount fi-inline ${item.kind === 'liability' ? 'debt' : ''}" data-action="finance-inline" data-id="${esc(item.id)}" data-field="amount" role="button" tabindex="0" title="클릭해서 금액 수정">${item.kind === 'liability' ? '−' : ''}${won(item.amount)}</b>
       ${num(item.rate) ? `<small class="fi-interest">${item.kind === 'liability' ? `월 이자 약 ${won(projected)}` : `예상 만기 ${won(projected)}`}</small>` : ''}
       <div class="fi-actions"><button class="icon-btn sm" data-action="finance-edit" data-id="${esc(item.id)}" aria-label="수정">✎</button><button class="icon-btn sm danger" data-action="finance-delete" data-id="${esc(item.id)}" aria-label="삭제">🗑</button></div>
     </article>`;
@@ -2923,6 +2923,61 @@ async function saveFinanceItems(items, message) {
   state.settings = nextSettings;
   render();
   toast(message);
+}
+
+/* 목록에서 이름·금액 바로 수정 */
+function startFinanceInline(el) {
+  if (!el || el.querySelector('input')) return;
+  const item = financeItems().find((x) => x.id === el.dataset.id);
+  if (!item) return;
+  const field = el.dataset.field;
+  const isAmount = field === 'amount';
+  const input = document.createElement('input');
+  input.className = 'input fi-inline-input' + (isAmount ? ' amount' : '');
+  input.value = isAmount ? String(Math.round(num(item.amount))) : item.name;
+  if (isAmount) { input.inputMode = 'numeric'; input.setAttribute('aria-label', `${item.name} 금액`); }
+  else { input.maxLength = 40; input.setAttribute('aria-label', '항목명'); }
+  const original = el.innerHTML;
+  el.innerHTML = '';
+  el.appendChild(input);
+  if (isAmount) {
+    const unit = document.createElement('span');
+    unit.className = 'fi-inline-unit';
+    unit.textContent = '원';
+    el.appendChild(unit);
+    input.addEventListener('input', () => {
+      const digits = input.value.replace(/[^0-9]/g, '');
+      input.value = digits ? Number(digits).toLocaleString('ko-KR') : '';
+    });
+    input.dispatchEvent(new Event('input'));
+  }
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const raw = input.value.trim();
+    const value = isAmount ? Number(raw.replace(/[^0-9]/g, '')) : raw;
+    const invalid = isAmount ? (raw === '' || !Number.isFinite(value) || value < 0) : !value;
+    if (!commit || invalid || value === (isAmount ? Math.round(num(item.amount)) : item.name)) {
+      if (commit && invalid) toast(isAmount ? '0원 이상의 금액을 입력해 주세요.' : '항목명을 입력해 주세요.');
+      el.innerHTML = original;
+      return;
+    }
+    input.disabled = true;
+    try {
+      await saveFinanceItems(financeItems().map((x) => x.id === item.id ? { ...x, [field]: value } : x),
+        isAmount ? `${item.name} 금액을 수정했어요.` : '항목명을 수정했어요.');
+    } catch (err) { el.innerHTML = original; handleError(err); }
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('click', (e) => e.stopPropagation());
 }
 
 async function deleteFinanceItem(id) {
@@ -3830,6 +3885,7 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target?.classList?.contains('fi-inline')) { e.preventDefault(); startFinanceInline(e.target); return; }
     if (e.key === 'Escape') {
       if ($('#confirm-modal').classList.contains('open')) $('#confirm-cancel').click();
       else if ($('#training-cat-modal').classList.contains('open')) closeTrainingCatModal();
@@ -3944,6 +4000,7 @@ function bindEvents() {
       case 'close-excel-modal': closeExcelModal(); break;
       case 'edit-nickname': openNicknameModal(); break;
       case 'close-nickname-modal': closeNicknameModal(); break;
+      case 'finance-inline': startFinanceInline(t); break;
       case 'finance-edit': editFinanceItem(id); break;
       case 'finance-delete': deleteFinanceItem(id); break;
       case 'finance-save': saveFinanceForm(); break;
