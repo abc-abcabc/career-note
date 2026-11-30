@@ -591,6 +591,7 @@ function render() {
   if (view === 'dashboard') runCountUps();
   if (view === 'today') maybeLoadCalendar();
   if (view === 'news') loadNews();
+  if (view === 'finance' && !financeUnlocked) setTimeout(() => (document.getElementById("fl-pw") || document.getElementById("fl-new"))?.focus(), 0);
 }
 
 const skeleton = () =>
@@ -1720,7 +1721,113 @@ function financeMetaLine(item) {
   return [meta.label, item.institution, num(item.rate) ? `연 ${num(item.rate)}%` : '', item.maturityDate ? `만기 ${fmtDate(item.maturityDate)}` : ''].filter(Boolean).join(' · ');
 }
 
+/* ───────── 금융 탭 비밀번호 잠금 ─────────
+   비밀번호 원문은 저장하지 않고 PBKDF2-SHA256 해시만 settings.financeLock에 보관합니다.
+   탭을 떠나거나 새로고침하면 다시 잠깁니다. */
+let financeUnlocked = false;
+let financeLockMode = 'unlock'; // unlock | change
+let financeLockFails = 0;
+let financeLockUntil = 0;
+const FIN_LOCK_ITER = 150000;
+const financeLock = () => (state.settings.financeLock && state.settings.financeLock.hash ? state.settings.financeLock : null);
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+async function hashFinancePassword(password, saltB64, iter = FIN_LOCK_ITER) {
+  const enc = new TextEncoder();
+  const salt = Uint8Array.from(atob(saltB64), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  return b64(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, key, 256));
+}
+function viewFinanceLock() {
+  const lock = financeLock();
+  const setup = !lock || financeLockMode === 'change';
+  const head = `<header class="page-head finance-head"><div class="ph-icon">🔒</div><div class="ph-text"><h1>금융</h1><p>자산 정보는 비밀번호를 입력해야 볼 수 있어요.</p></div></header>`;
+  if (setup) {
+    return `${head}<form class="card finance-lock" id="finance-lock-setup" autocomplete="off">
+      <div class="fl-icon">🔐</div>
+      <h2>${lock ? '금융 비밀번호 변경' : '금융 비밀번호 설정'}</h2>
+      <p class="muted sm">로그인과 별개로, 금융 탭을 열 때마다 입력할 비밀번호를 정해 주세요. (4자 이상)</p>
+      <input type="text" name="username" autocomplete="username" value="career-note-finance" hidden>
+      <div class="field"><label for="fl-new">새 비밀번호</label><input class="input" id="fl-new" name="pw" type="password" minlength="4" maxlength="64" autocomplete="new-password" required></div>
+      <div class="field"><label for="fl-new2">새 비밀번호 확인</label><input class="input" id="fl-new2" name="pw2" type="password" minlength="4" maxlength="64" autocomplete="new-password" required></div>
+      <p class="finance-form-status" id="fl-status" role="status" aria-live="polite"></p>
+      <div class="finance-form-actions">${lock ? '<button type="button" class="btn btn-ghost" data-action="finance-lock-cancel">취소</button>' : ''}<button class="btn btn-primary" type="submit">저장</button></div>
+    </form>`;
+  }
+  const wait = Math.max(0, Math.ceil((financeLockUntil - Date.now()) / 1000));
+  return `${head}<form class="card finance-lock" id="finance-lock-form" autocomplete="off">
+    <div class="fl-icon">🔒</div>
+    <h2>금융 탭이 잠겨 있어요</h2>
+    <p class="muted sm">지정한 금융 비밀번호를 입력하세요.</p>
+    <input type="text" name="username" autocomplete="username" value="career-note-finance" hidden>
+    <div class="field"><label for="fl-pw">비밀번호</label><input class="input" id="fl-pw" name="pw" type="password" maxlength="64" autocomplete="current-password" required></div>
+    <p class="finance-form-status ${wait ? 'error' : ''}" id="fl-status" role="status" aria-live="polite">${wait ? `여러 번 틀렸어요. ${wait}초 뒤에 다시 시도해 주세요.` : ''}</p>
+    <div class="finance-form-actions"><button class="btn btn-primary" type="submit">잠금 해제</button></div>
+    <button type="button" class="fl-forgot" data-action="finance-lock-forgot">비밀번호를 잊었어요</button>
+  </form>`;
+}
+async function submitFinanceLock(form) {
+  const status = $('#fl-status');
+  const setStatus = (msg, cls = 'error') => { status.textContent = msg; status.className = `finance-form-status ${cls}`; };
+  const fd = Object.fromEntries(new FormData(form));
+  const btn = form.querySelector('button[type="submit"]');
+  if (form.id === 'finance-lock-setup') {
+    const pw = String(fd.pw || '');
+    if (pw.length < 4) return setStatus('비밀번호는 4자 이상이어야 해요.');
+    if (pw !== fd.pw2) return setStatus('두 비밀번호가 서로 달라요.');
+    btn.disabled = true;
+    setStatus('저장하고 있어요…', 'saving');
+    try {
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const lock = { salt, hash: await hashFinancePassword(pw, salt), iter: FIN_LOCK_ITER, updatedAt: new Date().toISOString() };
+      const settings = { ...state.settings, financeLock: lock };
+      await store.saveSettings(settings);
+      state.settings = settings;
+      financeUnlocked = true;
+      financeLockMode = 'unlock';
+      render();
+      toast('금융 비밀번호를 저장했어요.');
+    } catch (err) { btn.disabled = false; setStatus('저장하지 못했어요.'); handleError(err); }
+    return;
+  }
+  const lock = financeLock();
+  if (!lock) { render(); return; }
+  if (Date.now() < financeLockUntil) return setStatus(`여러 번 틀렸어요. ${Math.ceil((financeLockUntil - Date.now()) / 1000)}초 뒤에 다시 시도해 주세요.`);
+  btn.disabled = true;
+  const ok = (await hashFinancePassword(String(fd.pw || ''), lock.salt, lock.iter || FIN_LOCK_ITER)) === lock.hash;
+  btn.disabled = false;
+  if (ok) { financeUnlocked = true; financeLockFails = 0; render(); return; }
+  financeLockFails += 1;
+  const input = $('#fl-pw');
+  input.value = '';
+  input.focus();
+  if (financeLockFails >= 5) {
+    financeLockUntil = Date.now() + 30000;
+    financeLockFails = 0;
+    return setStatus('5번 틀렸어요. 30초 뒤에 다시 시도해 주세요.');
+  }
+  setStatus(`비밀번호가 맞지 않아요. (${financeLockFails}/5)`);
+}
+async function forgotFinanceLock() {
+  const ok = await confirmDialog('금융 비밀번호 재설정', '로그인한 Google 계정으로 본인 확인을 한 뒤 새 비밀번호를 정할 수 있어요. 계속할까요?', '본인 확인');
+  if (!ok) return;
+  try {
+    await store.reauth();
+    const settings = { ...state.settings, financeLock: null };
+    await store.saveSettings(settings);
+    state.settings = settings;
+    financeUnlocked = false;
+    financeLockMode = 'unlock';
+    render();
+    toast('본인 확인이 끝났어요. 새 비밀번호를 정해 주세요.');
+  } catch (err) {
+    if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') return;
+    if (err?.code === 'auth/user-mismatch') { toast('로그인한 계정과 같은 Google 계정을 선택해 주세요.', 'error'); return; }
+    handleError(err);
+  }
+}
+
 function viewFinance() {
+  if (!financeUnlocked) return viewFinanceLock();
   if (financeSection === 'cashflow') return viewCashflow();
   if (financeSection === 'projection') return viewProjection();
   const items = financeItems();
@@ -1814,7 +1921,7 @@ function viewFinance() {
 }
 
 function financeTabs() {
-  return `<nav class="finance-tabs" aria-label="금융 메뉴"><button type="button" class="${financeSection === 'assets' ? 'active' : ''}" data-action="finance-section" data-section="assets">자산 현황</button><button type="button" class="${financeSection === 'cashflow' ? 'active' : ''}" data-action="finance-section" data-section="cashflow">현금흐름</button><button type="button" class="${financeSection === 'projection' ? 'active' : ''}" data-action="finance-section" data-section="projection">미래 자산</button></nav>`;
+  return `<nav class="finance-tabs" aria-label="금융 메뉴"><button type="button" class="${financeSection === 'assets' ? 'active' : ''}" data-action="finance-section" data-section="assets">자산 현황</button><button type="button" class="${financeSection === 'cashflow' ? 'active' : ''}" data-action="finance-section" data-section="cashflow">현금흐름</button><button type="button" class="${financeSection === 'projection' ? 'active' : ''}" data-action="finance-section" data-section="projection">미래 자산</button><span class="finance-tabs-spacer"></span><button type="button" class="finance-lock-btn" data-action="finance-lock-change">🔑 비밀번호 변경</button><button type="button" class="finance-lock-btn" data-action="finance-lock-now">🔒 잠그기</button></nav>`;
 }
 
 function projectionEventDate(event, year) {
@@ -3110,6 +3217,7 @@ function bindEvents() {
   bindTodayEvents();
   window.addEventListener('hashchange', () => {
     state.route = parseHash();
+    if (state.route.view !== 'finance') { financeUnlocked = false; financeLockMode = 'unlock'; }
     Object.assign(state, { filterYear: '', filterTag: '', filterCat: '' });
     if (state.route.cat !== 'training') state.trainingFilterCat = '';
     document.body.classList.remove('nav-open');
@@ -3260,6 +3368,10 @@ function bindEvents() {
       case 'edit-nickname': openNicknameModal(); break;
       case 'close-nickname-modal': closeNicknameModal(); break;
       case 'finance-inline': startFinanceInline(t); break;
+      case 'finance-lock-now': financeUnlocked = false; financeLockMode = 'unlock'; render(); break;
+      case 'finance-lock-change': financeUnlocked = false; financeLockMode = 'change'; render(); break;
+      case 'finance-lock-cancel': financeUnlocked = true; financeLockMode = 'unlock'; render(); break;
+      case 'finance-lock-forgot': forgotFinanceLock(); break;
       case 'finance-edit': editFinanceItem(id); break;
       case 'finance-delete': deleteFinanceItem(id); break;
       case 'finance-save': saveFinanceForm(); break;
@@ -3343,6 +3455,7 @@ function bindEvents() {
 
   document.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (e.target.id === 'finance-lock-form' || e.target.id === 'finance-lock-setup') { submitFinanceLock(e.target); return; }
     if (e.target.id === 'challenge-form') {
       const title = $('#challenge-title').value.trim();
       if (!title) return;

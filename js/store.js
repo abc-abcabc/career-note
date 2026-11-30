@@ -38,6 +38,13 @@ export async function createFirebaseStore(config) {
       return A.signInWithPopup(auth, p);
     },
     signOut: () => A.signOut(auth),
+    // 금융 비밀번호 재설정용: 현재 로그인한 Google 계정으로 다시 확인
+    async reauth() {
+      const u = auth.currentUser;
+      const p = new A.GoogleAuthProvider();
+      if (u?.email) p.setCustomParameters({ login_hint: u.email, prompt: 'select_account' });
+      await A.reauthenticateWithPopup(u, p);
+    },
     subscribe(onRecords, onSettings, onError) {
       const u1 = F.onSnapshot(recCol(), (s) => onRecords(s.docs.map((d) => ({ id: d.id, ...d.data() }))), onError);
       const u2 = F.onSnapshot(F.doc(db, 'users', uid), (s) => onSettings(s.data()?.settings || {}), onError);
@@ -124,6 +131,7 @@ export function createDemoStore(sample) {
       return () => {};
     },
     async signIn() {},
+    async reauth() {},
     async signOut() { location.href = location.pathname; },
     subscribe(onR, onS) {
       const l = { r: onR, s: onS };
