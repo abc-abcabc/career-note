@@ -1168,9 +1168,13 @@ function applyFilters(list) {
   return list
     .filter((r) => {
       if (state.filterYear) {
-        const span = yearSpan(r);
         const y = Number(state.filterYear);
-        if (!span || y < span[0] || y > span[1]) return false;
+        // 연수는 이수 연도 기준 (대시보드 연간 목표와 같은 기준)
+        if (r.category === 'training') { if (trainingYear(r) !== y) return false; }
+        else {
+          const span = yearSpan(r);
+          if (!span || y < span[0] || y > span[1]) return false;
+        }
       }
       if (state.filterCat && r.category !== state.filterCat) return false;
       if (state.filterTag && !(r.tags || []).includes(state.filterTag)) return false;
@@ -1439,21 +1443,54 @@ function runCountUps() {
 }
 
 /* ───────────────────────── 필터 바 ───────────────────────── */
-function filterBar(scope, { csvCat = '', showCat = false, extra = '' } = {}) {
+// 앱 내부용 태그 (화면에는 표시하지 않음)
+const HIDDEN_TAGS = new Set(['엑셀가져오기']);
+const visibleTags = (tags) => (Array.isArray(tags) ? tags.filter((t) => !HIDDEN_TAGS.has(t)) : []);
+
+/** 연수: 연도 버튼(연도별 이수 시간) + 선택한 해 요약 */
+function trainingYearStrip(scope) {
+  const byYear = new Map();
+  scope.forEach((r) => {
+    const y = trainingYear(r);
+    if (!y) return;
+    const o = byYear.get(y) || { hours: 0, credits: 0, count: 0 };
+    o.hours += Number(r.hours) || 0; o.credits += Number(r.credits) || 0; o.count++;
+    byYear.set(y, o);
+  });
+  const years = [...byYear.keys()].sort((a, b) => b - a);
+  const sel = Number(state.filterYear) || 0;
+  const pill = (y, label, hours) => `<button type="button" class="yr-pill ${(y ? sel === y : !sel) ? 'active' : ''}" data-action="training-year" data-year="${y || ''}" aria-pressed="${(y ? sel === y : !sel)}"><b>${label}</b><span>${fmtNum(hours)}시간</span></button>`;
+  let summary = '';
+  if (sel) {
+    const o = byYear.get(sel) || { hours: 0, credits: 0, count: 0 };
+    const goal = Number(state.settings.trainingGoal) || 0;
+    const pct = goal ? Math.round((o.hours / goal) * 100) : 0;
+    summary = `<div class="yr-summary">
+      <div class="yr-main"><span>${sel}년에 들은 연수</span><strong>${fmtNum(o.hours)}<small>시간</small></strong></div>
+      <div class="yr-facts"><span><b>${o.count}</b>건</span>${o.credits ? `<span><b>${fmtNum(o.credits)}</b>학점</span>` : ''}${goal ? `<span>목표 ${fmtNum(goal)}시간의 <b>${pct}%</b></span>` : ''}</div>
+      ${goal ? `<div class="yr-bar" role="progressbar" aria-valuenow="${Math.min(100, pct)}" aria-valuemin="0" aria-valuemax="100"><i style="width:${Math.min(100, pct)}%"></i></div>` : ''}
+    </div>`;
+  }
+  const total = scope.reduce((s, r) => s + (Number(r.hours) || 0), 0);
+  return `<div class="yr-strip">${pill(0, '전체', total)}${years.map((y) => pill(y, `${y}`, byYear.get(y).hours)).join('')}</div>${summary}`;
+}
+
+function filterBar(scope, { csvCat = '', showCat = false, extra = '', training = false } = {}) {
   const years = new Set();
   scope.forEach((r) => {
     const sp = yearSpan(r);
     if (sp) for (let y = sp[0]; y <= sp[1]; y++) years.add(y);
   });
-  const tags = [...new Set(scope.flatMap((r) => r.tags || []))].sort();
+  const tags = [...new Set(scope.flatMap((r) => visibleTags(r.tags)))].sort();
   const active = state.filterYear || state.filterTag || state.filterCat || state.search;
   return `
-  <div class="filter-bar">
+  <div class="filter-bar ${training ? 'filter-bar-training' : ''}">
+    ${training ? trainingYearStrip(scope) : ''}
     <div class="filter-row">
       ${showCat ? `<select id="f-cat" class="select" aria-label="구분 필터"><option value="">전체 구분</option>
         ${CATEGORIES.map((c) => `<option value="${c.id}" ${state.filterCat === c.id ? 'selected' : ''}>${c.icon} ${c.name}</option>`).join('')}</select>` : ''}
-      <select id="f-year" class="select" aria-label="연도 필터"><option value="">전체 연도</option>
-        ${[...years].sort((a, b) => b - a).map((y) => `<option value="${y}" ${state.filterYear === String(y) ? 'selected' : ''}>${y}년</option>`).join('')}</select>
+      ${training ? '' : `<select id="f-year" class="select" aria-label="연도 필터"><option value="">전체 연도</option>
+        ${[...years].sort((a, b) => b - a).map((y) => `<option value="${y}" ${state.filterYear === String(y) ? 'selected' : ''}>${y}년</option>`).join('')}</select>`}
       <select id="f-sort" class="select" aria-label="정렬">
         <option value="desc" ${state.sort === 'desc' ? 'selected' : ''}>최신순</option>
         <option value="asc" ${state.sort === 'asc' ? 'selected' : ''}>오래된순</option>
@@ -1716,7 +1753,7 @@ function viewCategory(pageCat) {
     </div>
   </header>
   ${subcatBarHTML}
-  ${scope.length || isHospital || isGrowth ? filterBar(scope, { csvCat: c.id, extra: hospitalToggle }) : ''}
+  ${scope.length || isHospital || isGrowth ? filterBar(scope, { csvCat: c.id, extra: hospitalToggle, training: isTraining }) : ''}
   ${list.length ? `<div class="record-grid">${list.map(recordCard).join('')}</div>`
     : isConfirmed && !scope.length ? `<div class="empty" style="--c:${c.color}"><div class="empty-icon">✅</div><h3>확정된 예약이 아직 없어요</h3>
         <p>예약의 상태를 ‘예약 완료’로 바꾸거나, 병원 기록에 다음 예약일을 입력하면 여기에 모여요.</p>
@@ -2040,7 +2077,7 @@ function recordCard(r) {
     ${r.org ? `<p class="rc-org">${esc(r.org)}</p>` : ''}
     ${detail ? `<div class="rc-chips">${detail}</div>` : ''}
     ${r.desc ? `<p class="rc-desc">${esc(r.desc)}</p>` : ''}
-    ${r.tags?.length ? `<div class="rc-tags">${r.tags.map((t) => `<span>#${esc(t)}</span>`).join('')}</div>` : ''}
+    ${visibleTags(r.tags).length ? `<div class="rc-tags">${visibleTags(r.tags).map((t) => `<span>#${esc(t)}</span>`).join('')}</div>` : ''}
     <div class="rc-actions">
       ${r.link ? `<a class="icon-btn sm" href="${esc(r.link)}" target="_blank" rel="noopener" title="링크 열기" data-stop>🔗</a>` : ''}
       <button class="icon-btn sm" data-action="dup" data-id="${r.id}" title="복제" aria-label="복제">⧉</button>
@@ -3161,7 +3198,7 @@ function fieldHTML(f, val) {
       break;
     }
     case 'tags':
-      control = `<input class="input" id="${id}" name="${f.key}" type="text" placeholder="${esc(f.placeholder || '')}" value="${esc((val || []).join(', '))}">`;
+      control = `<input class="input" id="${id}" name="${f.key}" type="text" placeholder="${esc(f.placeholder || '')}" value="${esc(visibleTags(val).join(', '))}">`;
       break;
     case 'number':
       control = `<div class="input-unit"><input class="input" id="${id}" name="${f.key}" type="number" min="0" step="${f.step || 'any'}" value="${val ?? ''}" ${req}>${f.unit ? `<span>${f.unit}</span>` : ''}</div>`;
@@ -3447,7 +3484,11 @@ async function saveRecord(form) {
     }
     else if (f.type === 'date') data[f.key] = normalizeDateStr(el.value);
     else if (f.type === 'number') data[f.key] = el.value === '' ? null : Number(el.value);
-    else if (f.type === 'tags') data[f.key] = [...new Set(el.value.split(',').map((s) => s.trim().replace(/^#/, '')).filter(Boolean))];
+    else if (f.type === 'tags') {
+      // 화면에 숨긴 내부 태그는 수정해도 유지
+      const hidden = (state.modal.record?.[f.key] || []).filter((t) => HIDDEN_TAGS.has(t));
+      data[f.key] = [...new Set([...el.value.split(',').map((s) => s.trim().replace(/^#/, '')).filter(Boolean), ...hidden])];
+    }
     else data[f.key] = el.value.trim();
   }
   if (data.ongoing) data.endDate = '';
@@ -3881,6 +3922,7 @@ function bindEvents() {
       case 'close-training-cat-modal': closeTrainingCatModal(); break;
       case 'delete-training-cat': deleteTrainingCategory(catName); break;
       case 'tag': state.filterTag = state.filterTag === tag ? '' : tag; render(); break;
+      case 'training-year': state.filterYear = t.dataset.year || ''; render(); break;
       case 'reset-filters': resetFilters(); render(); break;
       case 'csv': exportCSV(cat); break;
       case 'goal-prev': state.goalYear--; render(); break;

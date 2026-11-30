@@ -1628,3 +1628,44 @@ body.nav-sorting, body.nav-sorting * { cursor: grabbing !important; }
   transform: scale(1.02); transition: none;
 }
 [data-theme="light"] .nav-item.nav-dragging { background: #fff; box-shadow: 0 10px 24px -10px rgba(15, 23, 42, .35), 0 0 0 1px rgba(37, 99, 235, .35); }
+
+/* ── 연수: 산뜻한 분류 탭 · 연도별 시간 (2026-11) ── */
+.subcat-bar { background: transparent; border: 0; padding: 0 2px; margin-bottom: 14px; }
+.subcat-tab { border-radius: 999px; padding: 8px 15px; border-color: transparent; background: var(--surface-2); box-shadow: none; }
+.subcat-tab.active { background: var(--accent); border-color: var(--accent); box-shadow: 0 6px 16px -8px rgba(37, 99, 235, .7); }
+.subcat-tab .subcat-count { background: transparent; padding: 0 0 0 2px; opacity: .7; }
+.subcat-tab.active .subcat-count { background: transparent; opacity: .9; }
+.subcat-manage-btn { border-radius: 999px; }
+[data-theme="light"] .subcat-tab { background: #ffffff; border-color: #e2e8f0; color: #475569; }
+[data-theme="light"] .subcat-tab:hover { background: #f5f9ff; border-color: #bfdbfe; color: #1d4ed8; }
+[data-theme="light"] .subcat-tab.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+
+.filter-bar-training { gap: 14px; padding: 18px; }
+[data-theme="light"] .filter-bar { background: #ffffff; border-color: #eef2f7; box-shadow: 0 4px 18px -10px rgba(15, 23, 42, .12); }
+.yr-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.yr-pill { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 84px; padding: 9px 14px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; text-align: left; transition: background .15s, border-color .15s, color .15s, transform .15s; }
+.yr-pill b { font-family: var(--font-num); font-size: 15px; font-weight: 700; color: var(--text); }
+.yr-pill span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.yr-pill:hover { border-color: rgba(59, 130, 246, .45); transform: translateY(-1px); }
+.yr-pill.active { background: rgba(37, 99, 235, .14); border-color: rgba(59, 130, 246, .7); }
+.yr-pill.active b, .yr-pill.active span { color: #60a5fa; }
+[data-theme="light"] .yr-pill { background: #f8fafc; border-color: #eef2f7; }
+[data-theme="light"] .yr-pill:hover { background: #f5f9ff; border-color: #bfdbfe; }
+[data-theme="light"] .yr-pill.active { background: #eff6ff; border-color: #93c5fd; }
+[data-theme="light"] .yr-pill.active b { color: #1d4ed8; }
+[data-theme="light"] .yr-pill.active span { color: #2563eb; }
+
+.yr-summary { display: grid; grid-template-columns: auto 1fr; align-items: end; gap: 6px 22px; padding: 16px 18px; border-radius: 16px; background: linear-gradient(135deg, rgba(37, 99, 235, .16), rgba(6, 182, 212, .1)); border: 1px solid rgba(59, 130, 246, .25); animation: yrIn .25s var(--ease); }
+.yr-main span { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.yr-main strong { font-family: var(--font-num); font-size: 32px; font-weight: 800; line-height: 1.1; color: var(--text); letter-spacing: -.02em; }
+.yr-main strong small { font-family: var(--font); font-size: 15px; font-weight: 700; margin-left: 3px; color: var(--text-2); }
+.yr-facts { display: flex; flex-wrap: wrap; gap: 6px 16px; padding-bottom: 5px; font-size: 13px; color: var(--text-2); }
+.yr-facts b { font-family: var(--font-num); color: var(--text); font-weight: 700; }
+.yr-bar { grid-column: 1 / -1; height: 6px; border-radius: 99px; background: rgba(148, 163, 184, .25); overflow: hidden; margin-top: 6px; }
+.yr-bar i { display: block; height: 100%; border-radius: 99px; background: var(--grad); }
+[data-theme="light"] .yr-summary { background: linear-gradient(135deg, #eff6ff, #ecfeff); border-color: #dbeafe; }
+@keyframes yrIn { from { opacity: 0; transform: translateY(-4px); } }
+@media (max-width: 560px) {
+  .yr-summary { grid-template-columns: 1fr; }
+  .yr-main strong { font-size: 28px; }
+}
