@@ -2865,7 +2865,8 @@ function editFinanceItem(id) {
   if (!item) return;
   ['id', 'kind', 'type', 'name', 'institution', 'amount', 'rate', 'interestMethod', 'startDate', 'maturityDate', 'monthlyContribution', 'paymentDay', 'repaymentMethod', 'rateNote', 'targetAmount', 'memo'].forEach((key) => {
     const el = $(`#finance-${key === 'monthlyContribution' ? 'monthly' : key === 'repaymentMethod' ? 'repayment' : key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`);
-    if (el) el.value = item[key] ?? '';
+    const optionalNumber = ['rate', 'monthlyContribution', 'paymentDay', 'targetAmount'].includes(key);
+    if (el) el.value = optionalNumber && !num(item[key]) ? '' : (item[key] ?? '');
   });
   $('#finance-form-title').textContent = '항목 수정';
   $('#finance-cancel').hidden = false;
