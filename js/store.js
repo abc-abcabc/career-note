@@ -51,6 +51,8 @@ export async function createFirebaseStore(config) {
       return () => { u1(); u2(); };
     },
     add: (data) => F.addDoc(recCol(), { ...data, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() }),
+    // id를 미리 정해서 새 문서 생성 (Thinking 페이지: 저장 응답 전에도 같은 id로 계속 편집)
+    set: (id, data) => F.setDoc(F.doc(recCol(), id), { ...data, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() }),
     update: (id, data) => F.updateDoc(F.doc(recCol(), id), { ...data, updatedAt: F.serverTimestamp() }),
     remove: (id) => F.deleteDoc(F.doc(recCol(), id)),
     // 전담시간표 앱(noam-timetable)이 저장하는 문서를 읽기 전용으로 가져옵니다.
@@ -140,6 +142,7 @@ export function createDemoStore(sample) {
       return () => { listeners = listeners.filter((x) => x !== l); };
     },
     async add(d) { data.records.push({ ...d, id: gen(), createdAt: Date.now(), updatedAt: Date.now() }); persist(); },
+    async set(id, d) { data.records.push({ ...d, id, createdAt: Date.now(), updatedAt: Date.now() }); persist(); },
     async update(id, d) { data.records = data.records.map((r) => (r.id === id ? { ...r, ...d, updatedAt: Date.now() } : r)); persist(); },
     async remove(id) { data.records = data.records.filter((r) => r.id !== id); persist(); },
     async saveSettings(s) { data.settings = { ...data.settings, ...s }; persist(); },

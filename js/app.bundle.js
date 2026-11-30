@@ -411,6 +411,8 @@ async function createFirebaseStore(config) {
       return () => { u1(); u2(); };
     },
     add: (data) => F.addDoc(recCol(), { ...data, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() }),
+    // id를 미리 정해서 새 문서 생성 (Thinking 페이지: 저장 응답 전에도 같은 id로 계속 편집)
+    set: (id, data) => F.setDoc(F.doc(recCol(), id), { ...data, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() }),
     update: (id, data) => F.updateDoc(F.doc(recCol(), id), { ...data, updatedAt: F.serverTimestamp() }),
     remove: (id) => F.deleteDoc(F.doc(recCol(), id)),
     // 전담시간표 앱(noam-timetable)이 저장하는 문서를 읽기 전용으로 가져옵니다.
@@ -500,6 +502,7 @@ function createDemoStore(sample) {
       return () => { listeners = listeners.filter((x) => x !== l); };
     },
     async add(d) { data.records.push({ ...d, id: gen(), createdAt: Date.now(), updatedAt: Date.now() }); persist(); },
+    async set(id, d) { data.records.push({ ...d, id, createdAt: Date.now(), updatedAt: Date.now() }); persist(); },
     async update(id, d) { data.records = data.records.map((r) => (r.id === id ? { ...r, ...d, updatedAt: Date.now() } : r)); persist(); },
     async remove(id) { data.records = data.records.filter((r) => r.id !== id); persist(); },
     async saveSettings(s) { data.settings = { ...data.settings, ...s }; persist(); },
@@ -786,6 +789,9 @@ const state = {
   todayDate: todayStr(),
   todaySearch: '',
   todayDoneOpen: false,
+  thoughts: [],
+  thinkingId: null,
+  thinkingSearch: '',
   resume: { cats: CATEGORIES.filter((c) => !['dailylog', 'health', 'hospital', 'reservation'].includes(c.id)).map((c) => c.id), from: '', to: '', desc: false, profile: true },
   modal: { cat: null, record: null, fromPicker: false },
 };
@@ -866,16 +872,19 @@ function onLogin(user) {
   unsubscribe?.();
   unsubscribe = store.subscribe(
     (records) => {
-      state.records = records;
+      // Thinking(생각 기록)은 이력과 분리 — 타임라인·대시보드·이력서에 섞이지 않게
+      state.thoughts = records.filter((r) => r.category === THINKING_CAT);
+      state.records = records.filter((r) => r.category !== THINKING_CAT);
       state.loaded = true;
       renderCounts();
-      if (!todayTyping()) render();
+      if (thinkingOnScreen()) refreshThList(); // 쓰는 중인 편집기를 다시 그리지 않음
+      else if (!todayTyping()) render();
     },
     (settings) => {
       const keep = todayTyping() ? { daily: state.settings.daily } : {};
       state.settings = { ...DEFAULT_SETTINGS, ...settings, ...keep };
       renderUser();
-      if (state.route.view !== 'settings' && !todayTyping()) render();
+      if (state.route.view !== 'settings' && !thinkingOnScreen() && !todayTyping()) render();
     },
     handleError
   );
@@ -884,7 +893,7 @@ function onLogin(user) {
 function onLogout() {
   unsubscribe?.();
   unsubscribe = null;
-  Object.assign(state, { user: null, records: [], loaded: false, settings: { ...DEFAULT_SETTINGS } });
+  Object.assign(state, { user: null, records: [], thoughts: [], thinkingId: null, loaded: false, settings: { ...DEFAULT_SETTINGS } });
   showScreen('login');
 }
 
@@ -899,11 +908,11 @@ function parseHash() {
   const [view, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (view === 'c' && arg === 'health') { state.growthView = 'health'; return { view: 'category', cat: 'dailylog' }; }
   if (view === 'c' && CATEGORY_MAP[arg]) return { view: 'category', cat: arg };
-  if (['dashboard', 'today', 'news', 'timeline', 'challenges', 'finance', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
+  if (['dashboard', 'today', 'thinking', 'news', 'timeline', 'challenges', 'finance', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
   return { view: 'dashboard', cat: null };
 }
 
-const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', news: '교육뉴스', timeline: '타임라인', finance: '금융', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
+const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', thinking: 'Thinking', news: '교육뉴스', timeline: '타임라인', finance: '금융', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
 
 function viewChallenges() {
   const year = state.challengeYear;
@@ -1012,7 +1021,7 @@ async function saveDay(date, day, { rerender = true } = {}) {
   if (rerender) render();
   try { await store.saveSettings({ ...state.settings }); } catch (err) { handleError(err); }
 }
-const todayTyping = () => state.route.view === 'today' && !!document.activeElement?.matches?.('#view textarea, #view input[type="text"], #view input[type="search"], #view [contenteditable="true"]');
+const todayTyping = () => ['today', 'thinking'].includes(state.route.view) && !!document.activeElement?.matches?.('#view textarea, #view input[type="text"], #view input[type="search"], #view [contenteditable="true"]');
 const dayHasContent = (d) => d.items.length > 0 || d.memo.trim() !== '';
 
 function hl(text, q) {
@@ -1255,6 +1264,231 @@ function bindTodayEvents() {
   }, true);
 }
 
+/* ───────────────────────── Thinking (생각 기록 · Notion 스타일) ───────────────────────── */
+// 데이터: records 컬렉션에 category 'thinking' 으로 저장 { title, body, date }.
+// 구독 시 state.records 에서 분리해 state.thoughts 로 보관 → 타임라인·대시보드·이력서에 나오지 않음.
+const THINKING_CAT = 'thinking';
+const TH_UNTITLED = '제목 없음';
+let thTimer = null;
+let thDirty = false;
+let thFocusTitle = false;
+
+const newThId = () => crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+const thCurrent = () => state.thoughts.find((t) => t.id === state.thinkingId) || null;
+const thTitle = (t) => (t?.title && t.title !== TH_UNTITLED ? t.title : '');
+const thSorted = () => [...state.thoughts].sort((a, b) =>
+  String(b.date || '').localeCompare(String(a.date || '')) || tsOf(b.createdAt) - tsOf(a.createdAt));
+function thDateLabel(s) {
+  if (!s) return '';
+  const [y, m, d] = s.split('-').map(Number);
+  return `${y !== THIS_YEAR ? `${y}. ` : ''}${m}월 ${d}일`;
+}
+function thUpdatedLabel(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? `오늘 ${p2(d.getHours())}:${p2(d.getMinutes())}` : `${d.getMonth() + 1}월 ${d.getDate()}일`;
+}
+
+function thListHtml() {
+  if (!state.thoughts.length) return '<p class="th-empty-list">아직 기록이 없어요.</p>';
+  const q = state.thinkingSearch.trim().toLowerCase();
+  const list = thSorted().filter((t) => !q || `${t.title || ''} ${t.body || ''}`.toLowerCase().includes(q));
+  if (!list.length) return '<p class="th-empty-list">검색 결과가 없어요.</p>';
+  let month = null;
+  const out = [];
+  for (const t of list) {
+    const m = String(t.date || '').slice(0, 7);
+    if (m !== month) {
+      month = m;
+      const [y, mm] = m.split('-');
+      out.push(`<div class="th-month">${m ? `${y}년 ${Number(mm)}월` : '날짜 없음'}</div>`);
+    }
+    const preview = String(t.body || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    out.push(`<button type="button" class="th-item${t.id === state.thinkingId ? ' active' : ''}" data-th-open="${esc(t.id)}">
+      <span class="th-item-title${thTitle(t) ? '' : ' is-untitled'}">${esc(thTitle(t) || TH_UNTITLED)}</span>
+      <span class="th-item-meta">${esc(thDateLabel(t.date))}${preview ? ` · ${esc(preview)}` : ''}</span>
+    </button>`);
+  }
+  return out.join('');
+}
+
+function thEditorHtml() {
+  const isNew = state.thinkingId === 'new';
+  const t = isNew ? { title: '', body: '', date: todayStr() } : thCurrent();
+  if (!t) {
+    return `<div class="th-blank">
+      <p>왼쪽에서 페이지를 고르거나<br>새 페이지를 만들어 생각을 기록해 보세요.</p>
+      <button type="button" class="th-new-inline" data-th="new">＋ 새 페이지</button>
+    </div>`;
+  }
+  const body = String(t.body || '');
+  return `<article class="th-doc">
+    <div class="th-doc-bar">
+      <button type="button" class="th-back" data-th="back">‹ 목록</button>
+      <span class="th-status" id="th-status">${isNew ? '' : esc(thUpdatedLabel(tsOf(t.updatedAt)) ? `${thUpdatedLabel(tsOf(t.updatedAt))} 수정` : '')}</span>
+      <button type="button" class="th-icon" data-th="delete" title="페이지 삭제" aria-label="페이지 삭제"${isNew ? ' hidden' : ''}>🗑</button>
+    </div>
+    <textarea id="th-title" class="th-title" rows="1" maxlength="300" placeholder="${TH_UNTITLED}" aria-label="제목">${esc(thTitle(t))}</textarea>
+    <div class="th-props">
+      <label class="th-prop" for="th-date"><span class="th-prop-k">날짜</span><input type="date" id="th-date" class="th-date" value="${esc(t.date || todayStr())}"></label>
+      <span class="th-count" id="th-count">${body.length.toLocaleString()}자</span>
+    </div>
+    <textarea id="th-body" class="th-body" placeholder="자유롭게 생각을 적어 보세요…" aria-label="본문">${body.startsWith('\n') ? '\n' : ''}${esc(body)}</textarea>
+  </article>`;
+}
+
+function viewThinking() {
+  if (state.thinkingId && state.thinkingId !== 'new' && !thCurrent()) state.thinkingId = null;
+  const open = !!state.thinkingId;
+  return `<div class="th-wrap${open ? ' th-has-open' : ''}">
+    <aside class="th-side" aria-label="생각 목록">
+      <div class="th-side-head"><span>💭 Thinking</span><span class="th-side-count">${state.thoughts.length}</span></div>
+      <button type="button" class="th-new" data-th="new">＋ 새 페이지</button>
+      <input type="search" id="th-search" class="th-search" placeholder="검색" value="${esc(state.thinkingSearch)}" autocomplete="off" aria-label="생각 검색">
+      <div class="th-list" id="th-list">${thListHtml()}</div>
+    </aside>
+    <section class="th-main">${thEditorHtml()}</section>
+  </div>`;
+}
+
+function thAutosize(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
+}
+function afterThinkingRender() {
+  thAutosize($('#th-title'));
+  thAutosize($('#th-body'));
+  if (thFocusTitle) { thFocusTitle = false; $('#th-title')?.focus(); }
+}
+function setThStatus(text) { const el = $('#th-status'); if (el) el.textContent = text; }
+function refreshThList() {
+  const el = $('#th-list');
+  if (el) el.innerHTML = thListHtml();
+  const c = $('.th-side-count');
+  if (c) c.textContent = state.thoughts.length;
+}
+const thinkingOnScreen = () => state.route.view === 'thinking' && !!$('#th-list');
+
+function thQueue() {
+  thDirty = true;
+  setThStatus('입력 중…');
+  clearTimeout(thTimer);
+  thTimer = setTimeout(thFlush, 800);
+}
+async function thFlush() {
+  clearTimeout(thTimer);
+  thTimer = null;
+  if (!thDirty) return;
+  thDirty = false;
+  const tEl = $('#th-title');
+  const bEl = $('#th-body');
+  if (!tEl || !bEl) return;
+  const title = tEl.value.replace(/\s*\n\s*/g, ' ').trim().slice(0, 300);
+  const body = bEl.value;
+  const date = $('#th-date')?.value || todayStr();
+  const data = { title: title || TH_UNTITLED, body, date };
+  try {
+    if (state.thinkingId === 'new') {
+      if (!title && !body.trim()) { setThStatus(''); return; }
+      // id를 미리 만들어 두어 저장 응답 전에 화면이 다시 그려져도 같은 페이지를 유지
+      const id = newThId();
+      state.thinkingId = id;
+      state.thoughts = [...state.thoughts, { id, category: THINKING_CAT, ...data, createdAt: Date.now(), updatedAt: Date.now() }];
+      $('.th-doc [data-th="delete"]')?.removeAttribute('hidden');
+      refreshThList();
+      setThStatus('저장 중…');
+      await store.set(id, { category: THINKING_CAT, ...data });
+    } else {
+      const cur = thCurrent();
+      if (!cur) return;
+      if (cur.title === data.title && cur.body === data.body && cur.date === data.date) { setThStatus('저장됨'); return; }
+      Object.assign(cur, data);
+      refreshThList();
+      setThStatus('저장 중…');
+      await store.update(cur.id, data);
+    }
+    setThStatus('저장됨');
+  } catch (err) {
+    setThStatus('저장 실패');
+    handleError(err);
+  }
+}
+
+async function thOpen(id) {
+  await thFlush();
+  state.thinkingId = id;
+  thFocusTitle = id === 'new';
+  render();
+  window.scrollTo(0, 0);
+  $('#main').scrollTo?.(0, 0);
+}
+async function thDelete() {
+  const cur = thCurrent();
+  if (!cur) return;
+  const ok = await confirmDialog('페이지를 삭제할까요?', `“${thTitle(cur) || TH_UNTITLED}” 페이지가 영구적으로 삭제됩니다.`);
+  if (!ok) return;
+  clearTimeout(thTimer);
+  thDirty = false;
+  try {
+    await store.remove(cur.id);
+    state.thoughts = state.thoughts.filter((t) => t.id !== cur.id);
+    state.thinkingId = null;
+    render();
+    toast('삭제했어요.');
+  } catch (err) { handleError(err); }
+}
+
+function bindThinkingEvents() {
+  // 화면 전환(hashchange) 전에 먼저 저장 — bindEvents의 hashchange 리스너보다 먼저 등록됨
+  window.addEventListener('hashchange', () => { if (thDirty) thFlush(); });
+  window.addEventListener('beforeunload', (e) => { if (thDirty) { thFlush(); e.preventDefault(); e.returnValue = ''; } });
+  document.addEventListener('click', (e) => {
+    const item = e.target.closest?.('[data-th-open]');
+    if (item) { thOpen(item.dataset.thOpen); return; }
+    const btn = e.target.closest?.('[data-th]');
+    if (!btn) return;
+    const act = btn.dataset.th;
+    if (act === 'new') thOpen('new');
+    else if (act === 'back') { thFlush(); state.thinkingId = null; render(); }
+    else if (act === 'delete') thDelete();
+  });
+  document.addEventListener('input', (e) => {
+    const el = e.target;
+    if (el.id === 'th-title' || el.id === 'th-body') {
+      thAutosize(el);
+      if (el.id === 'th-body') { const c = $('#th-count'); if (c) c.textContent = `${el.value.length.toLocaleString()}자`; }
+      thQueue();
+    } else if (el.id === 'th-search') {
+      state.thinkingSearch = el.value;
+      refreshThList();
+    }
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'th-date') { thDirty = true; thFlush(); }
+  });
+  document.addEventListener('focusout', (e) => {
+    if ((e.target.id === 'th-title' || e.target.id === 'th-body') && thDirty) thFlush();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.target.id === 'th-title' && e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      const b = $('#th-body');
+      b?.focus();
+      b?.setSelectionRange(0, 0);
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && state.route.view === 'thinking') {
+      e.preventDefault();
+      thDirty = true;
+      thFlush();
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (state.route.view === 'thinking') { thAutosize($('#th-title')); thAutosize($('#th-body')); }
+  });
+}
+
 /* ───────────────────────── 내 웹앱 (외부 링크) ───────────────────────── */
 const APPS_KEY = 'careernote.apps';
 /* Vercel로 배포된 내 웹앱 기본 목록 (MY.WEB 북마크 기준). 처음 한 번만 합쳐 넣고, 이후 삭제는 유지됩니다. */
@@ -1328,6 +1562,7 @@ function render() {
   const html = {
     dashboard: viewDashboard,
     today: viewToday,
+    thinking: viewThinking,
     news: viewNews,
     timeline: viewTimeline,
     challenges: viewChallenges,
@@ -1340,6 +1575,7 @@ function render() {
   v.innerHTML = `<div class="view-inner">${html}</div>`;
   if (view === 'dashboard') runCountUps();
   if (view === 'today') maybeLoadCalendar();
+  if (view === 'thinking') afterThinkingRender();
   if (view === 'news') loadNews();
   if (view === 'finance' && !financeUnlocked) setTimeout(() => (document.getElementById("fl-pw") || document.getElementById("fl-new"))?.focus(), 0);
 }
@@ -3774,7 +4010,7 @@ function exportCSV(catId) {
 }
 
 function exportJSON() {
-  const records = state.records.map(({ id, createdAt, updatedAt, ...rest }) => rest);
+  const records = [...state.records, ...state.thoughts].map(({ id, createdAt, updatedAt, ...rest }) => rest);
   const payload = { app: 'careernote', version: 1, exportedAt: new Date().toISOString(), settings: state.settings, records };
   download(`CareerNote_backup_${todayStr()}.json`, JSON.stringify(payload, null, 2), 'application/json');
   toast('백업 파일을 저장했어요.');
@@ -3782,7 +4018,7 @@ function exportJSON() {
 async function importJSON(file) {
   try {
     const json = JSON.parse(await file.text());
-    const list = (Array.isArray(json) ? json : json.records || []).filter((r) => r && CATEGORY_MAP[r.category] && (r.title || r.healthItems || r.growthItems));
+    const list = (Array.isArray(json) ? json : json.records || []).filter((r) => r && (CATEGORY_MAP[r.category] || r.category === THINKING_CAT) && (r.title || r.healthItems || r.growthItems));
     if (!list.length) return toast('불러올 수 있는 이력이 없어요.', 'error');
     const ok = await confirmDialog('백업을 불러올까요?', `${list.length}건의 이력이 기존 데이터에 추가됩니다.`, '불러오기');
     if (!ok) return;
@@ -3907,6 +4143,11 @@ async function handleExcelFile(file) {
       let startDate = startCol !== -1 ? cleanDate(row[startCol]) : '';
       let endDate = endCol !== -1 ? cleanDate(row[endCol]) : '';
 
+      // 나이스 양식: [연수기간] 시작일 | "~" | 종료일 — 세 칸으로 나뉜 경우
+      if (!startDate && endCol !== -1 && /^~$/.test(String(row[endCol + 1] ?? '').trim())) {
+        startDate = endDate;
+        endDate = cleanDate(row[endCol + 2]);
+      }
       // 기간 열이 "2026.03.01 ~ 2026.03.15" 형태인 경우 분리
       if (!startDate && endDate && endDate.includes('~')) {
         const parts = endDate.split('~');
@@ -3965,6 +4206,7 @@ function resetFilters() {
 
 function bindEvents() {
   bindTodayEvents();
+  bindThinkingEvents();
   window.addEventListener('hashchange', () => {
     state.route = parseHash();
     if (state.route.view !== 'finance') { financeUnlocked = false; financeLockMode = 'unlock'; }
