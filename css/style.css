@@ -1616,3 +1616,15 @@ button.hir-icon-btn:hover, button.hir-icon-btn:focus-visible { border-color: var
   .th-editor-bar { gap: 8px; }
   .th-save { flex: 1 0 100%; order: 10; }
 }
+.th-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+/* ── 사이드바 메뉴 드래그 정렬 ── */
+.nav-item { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.nav-group { display: flex; flex-direction: column; }
+body.nav-sorting, body.nav-sorting * { cursor: grabbing !important; }
+.nav-item.nav-dragging {
+  z-index: 2; background: var(--surface-3); color: var(--text);
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, .6), 0 0 0 1px var(--border-2);
+  transform: scale(1.02); transition: none;
+}
+[data-theme="light"] .nav-item.nav-dragging { background: #fff; box-shadow: 0 10px 24px -10px rgba(15, 23, 42, .35), 0 0 0 1px rgba(37, 99, 235, .35); }

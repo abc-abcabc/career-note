@@ -81,6 +81,7 @@ async function boot() {
   initTheme();
   bindEvents();
   renderNavCats();
+  applyNavOrder();
   const demo = new URLSearchParams(location.search).has('demo');
   try {
     if (demo) {
@@ -133,6 +134,7 @@ function onLogin(user) {
       const keep = todayTyping() ? { daily: state.settings.daily } : {};
       state.settings = { ...DEFAULT_SETTINGS, ...settings, ...keep };
       renderUser();
+      applyNavOrder();
       if (state.route.view !== 'settings' && !thinkingOnScreen() && !todayTyping()) render();
     },
     handleError
@@ -640,10 +642,11 @@ function thEditorHtml() {
 }
 
 function viewThinking() {
+  if (!thinkingUnlocked) return viewThinkingLock();
   if (state.thinkingId && state.thinkingId !== 'new' && !thCurrent()) state.thinkingId = null;
   const open = !!state.thinkingId;
   return `<header class="page-head" style="--c:#a78bfa"><div class="ph-icon">💭</div><div class="ph-text"><h1>Thinking</h1><p>떠오르는 생각을 일기처럼 기록해요. 나만 볼 수 있어요.</p></div>
-      <button type="button" class="btn btn-primary th-head-new" data-th="new">＋ 새 기록</button></header>
+      <div class="th-head-actions"><button type="button" class="icon-btn" data-th="lock-now" title="지금 잠그기" aria-label="지금 잠그기">🔒</button><button type="button" class="icon-btn" data-th="lock-change" title="비밀번호 변경" aria-label="비밀번호 변경">🔑</button><button type="button" class="btn btn-primary th-head-new" data-th="new">＋ 새 기록</button></div></header>
     ${thStatsHtml()}
     <div class="th-wrap${open ? ' th-has-open' : ''}">
       <aside class="card th-side" aria-label="달력과 기록 목록">
@@ -661,6 +664,7 @@ function thAutosize(el) {
   el.style.height = `${el.scrollHeight}px`;
 }
 function afterThinkingRender() {
+  if (!thinkingUnlocked) { setTimeout(() => ($('#tl-pw') || $('#tl-new'))?.focus(), 0); return; }
   const b = $('#th-body');
   thAutosize(b);
   if (thFocusBody && b) { thFocusBody = false; b.focus(); b.setSelectionRange(b.value.length, b.value.length); }
@@ -776,10 +780,14 @@ async function thDelete() {
 }
 
 function bindThinkingEvents() {
+  document.addEventListener('submit', (e) => {
+    if (e.target.id === 'thinking-lock-form' || e.target.id === 'thinking-lock-setup') { e.preventDefault(); submitThinkingLock(e.target); }
+  });
   // 다른 탭으로 이동할 때 저장 안 한 내용은 자동 저장 (bindEvents의 hashchange 리스너보다 먼저 실행됨)
   window.addEventListener('hashchange', () => {
     // 모바일에서 탭에 다시 들어오면 달력부터 보여 줌
     if (location.hash.startsWith('#/thinking') && thIsMobile() && !thDirty) state.thinkingId = null;
+    if (!location.hash.startsWith('#/thinking')) { thinkingUnlocked = false; thinkingLockMode = 'unlock'; }
     if (thDirty) thSave({ quiet: true }).then((ok) => { if (ok) toast('Thinking 기록을 저장했어요.'); });
   });
   window.addEventListener('beforeunload', (e) => { if (thDirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -797,6 +805,9 @@ function bindThinkingEvents() {
     else if (act === 'month-prev') thShiftMonth(-1);
     else if (act === 'month-next') thShiftMonth(1);
     else if (act === 'today') thPickDay(todayStr());
+    else if (act === 'lock-now' || act === 'lock-change') thGuard().then((ok) => { if (ok) { thinkingUnlocked = false; thinkingLockMode = act === 'lock-change' ? 'change' : 'unlock'; render(); } });
+    else if (act === 'lock-cancel') { thinkingUnlocked = true; thinkingLockMode = 'unlock'; render(); }
+    else if (act === 'lock-forgot') forgotThinkingLock();
     else if (act === 'back') thGuard().then((ok) => { if (ok) { state.thinkingId = null; render(); } });
   });
   document.addEventListener('input', (e) => {
@@ -823,6 +834,189 @@ function bindThinkingEvents() {
     }
   });
   window.addEventListener('resize', () => { if (state.route.view === 'thinking') thAutosize($('#th-body')); });
+}
+
+/* ───────── Thinking 탭 비밀번호 잠금 ─────────
+   금융 잠금과 같은 방식(PBKDF2-SHA256 해시만 settings.thinkingLock에 보관), 비밀번호는 따로 정함.
+   탭을 떠나거나 새로고침하면 다시 잠깁니다. */
+let thinkingUnlocked = false;
+let thinkingLockMode = 'unlock'; // unlock | change
+let thinkingLockFails = 0;
+let thinkingLockUntil = 0;
+const thinkingLock = () => (state.settings.thinkingLock && state.settings.thinkingLock.hash ? state.settings.thinkingLock : null);
+function viewThinkingLock() {
+  const lock = thinkingLock();
+  const setup = !lock || thinkingLockMode === 'change';
+  const head = `<header class="page-head" style="--c:#a78bfa"><div class="ph-icon">🔒</div><div class="ph-text"><h1>Thinking</h1><p>나만의 생각 기록은 비밀번호를 입력해야 볼 수 있어요.</p></div></header>`;
+  if (setup) {
+    return `${head}<form class="card finance-lock" id="thinking-lock-setup" autocomplete="off">
+      <div class="fl-icon">🔐</div>
+      <h2>${lock ? 'Thinking 비밀번호 변경' : 'Thinking 비밀번호 설정'}</h2>
+      <p class="muted sm">Thinking 탭을 열 때마다 입력할 비밀번호를 정해 주세요. (4자 이상, 금융 비밀번호와는 따로 관리돼요)</p>
+      <input type="text" name="username" autocomplete="username" value="career-note-thinking" hidden>
+      <div class="field"><label for="tl-new">새 비밀번호</label><input class="input" id="tl-new" name="pw" type="password" minlength="4" maxlength="64" autocomplete="new-password" required></div>
+      <div class="field"><label for="tl-new2">새 비밀번호 확인</label><input class="input" id="tl-new2" name="pw2" type="password" minlength="4" maxlength="64" autocomplete="new-password" required></div>
+      <p class="finance-form-status" id="tl-status" role="status" aria-live="polite"></p>
+      <div class="finance-form-actions">${lock ? '<button type="button" class="btn btn-ghost" data-th="lock-cancel">취소</button>' : ''}<button class="btn btn-primary" type="submit">저장</button></div>
+    </form>`;
+  }
+  const wait = Math.max(0, Math.ceil((thinkingLockUntil - Date.now()) / 1000));
+  return `${head}<form class="card finance-lock" id="thinking-lock-form" autocomplete="off">
+    <div class="fl-icon">🔒</div>
+    <h2>Thinking 탭이 잠겨 있어요</h2>
+    <p class="muted sm">지정한 Thinking 비밀번호를 입력하세요.</p>
+    <input type="text" name="username" autocomplete="username" value="career-note-thinking" hidden>
+    <div class="field"><label for="tl-pw">비밀번호</label><input class="input" id="tl-pw" name="pw" type="password" maxlength="64" autocomplete="current-password" required></div>
+    <p class="finance-form-status ${wait ? 'error' : ''}" id="tl-status" role="status" aria-live="polite">${wait ? `여러 번 틀렸어요. ${wait}초 뒤에 다시 시도해 주세요.` : ''}</p>
+    <div class="finance-form-actions"><button class="btn btn-primary" type="submit">잠금 해제</button></div>
+    <button type="button" class="fl-forgot" data-th="lock-forgot">비밀번호를 잊었어요</button>
+  </form>`;
+}
+async function submitThinkingLock(form) {
+  const status = $('#tl-status');
+  const setStatus = (msg, cls = 'error') => { status.textContent = msg; status.className = `finance-form-status ${cls}`; };
+  const fd = Object.fromEntries(new FormData(form));
+  const btn = form.querySelector('button[type="submit"]');
+  if (form.id === 'thinking-lock-setup') {
+    const pw = String(fd.pw || '');
+    if (pw.length < 4) return setStatus('비밀번호는 4자 이상이어야 해요.');
+    if (pw !== fd.pw2) return setStatus('두 비밀번호가 서로 달라요.');
+    btn.disabled = true;
+    setStatus('저장하고 있어요…', 'saving');
+    try {
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const lock = { salt, hash: await hashFinancePassword(pw, salt), iter: FIN_LOCK_ITER, updatedAt: new Date().toISOString() };
+      const settings = { ...state.settings, thinkingLock: lock };
+      await store.saveSettings(settings);
+      state.settings = settings;
+      thinkingUnlocked = true;
+      thinkingLockMode = 'unlock';
+      render();
+      toast('Thinking 비밀번호를 저장했어요.');
+    } catch (err) { btn.disabled = false; setStatus('저장하지 못했어요.'); handleError(err); }
+    return;
+  }
+  const lock = thinkingLock();
+  if (!lock) { render(); return; }
+  if (Date.now() < thinkingLockUntil) return setStatus(`여러 번 틀렸어요. ${Math.ceil((thinkingLockUntil - Date.now()) / 1000)}초 뒤에 다시 시도해 주세요.`);
+  btn.disabled = true;
+  const ok = (await hashFinancePassword(String(fd.pw || ''), lock.salt, lock.iter || FIN_LOCK_ITER)) === lock.hash;
+  btn.disabled = false;
+  if (ok) { thinkingUnlocked = true; thinkingLockFails = 0; render(); return; }
+  thinkingLockFails += 1;
+  const input = $('#tl-pw');
+  input.value = '';
+  input.focus();
+  if (thinkingLockFails >= 5) {
+    thinkingLockUntil = Date.now() + 30000;
+    thinkingLockFails = 0;
+    return setStatus('5번 틀렸어요. 30초 뒤에 다시 시도해 주세요.');
+  }
+  setStatus(`비밀번호가 맞지 않아요. (${thinkingLockFails}/5)`);
+}
+async function forgotThinkingLock() {
+  const ok = await confirmDialog('Thinking 비밀번호 재설정', '로그인한 Google 계정으로 본인 확인을 한 뒤 새 비밀번호를 정할 수 있어요. 계속할까요?', '본인 확인');
+  if (!ok) return;
+  try {
+    await store.reauth();
+    const settings = { ...state.settings, thinkingLock: null };
+    await store.saveSettings(settings);
+    state.settings = settings;
+    thinkingUnlocked = false;
+    thinkingLockMode = 'unlock';
+    render();
+    toast('본인 확인이 끝났어요. 새 비밀번호를 정해 주세요.');
+  } catch (err) {
+    if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') return;
+    if (err?.code === 'auth/user-mismatch') { toast('로그인한 계정과 같은 Google 계정을 선택해 주세요.', 'error'); return; }
+    handleError(err);
+  }
+}
+
+/* ───────────────────────── 사이드바 메뉴 순서 바꾸기 (드래그) ─────────────────────────
+   묶음(개요·이력 카테고리·도구) 안에서만 이동. 순서는 settings.navOrder = { main: [...], cats: [...], tools: [...] }.
+   마우스: 누른 채 끌기 / 터치: 길게 누른 뒤 끌기 */
+const navKey = (a) => (a.dataset.cat ? `c:${a.dataset.cat}` : a.dataset.view);
+let navDrag = null;
+function applyNavOrder() {
+  if (navDrag?.active) return;
+  const order = state.settings.navOrder || {};
+  $$('[data-nav-group]').forEach((g) => {
+    const keys = Array.isArray(order[g.dataset.navGroup]) ? order[g.dataset.navGroup] : null;
+    if (!keys) return;
+    const items = $$(':scope > .nav-item', g);
+    const pos = (a) => { const i = keys.indexOf(navKey(a)); return i < 0 ? keys.length + items.indexOf(a) : i; };
+    items.slice().sort((a, b) => pos(a) - pos(b)).forEach((a) => g.appendChild(a));
+  });
+}
+async function saveNavOrder(group) {
+  const g = $(`[data-nav-group="${group}"]`);
+  if (!g) return;
+  const navOrder = { ...(state.settings.navOrder || {}), [group]: $$(':scope > .nav-item', g).map(navKey) };
+  state.settings = { ...state.settings, navOrder };
+  try { await store.saveSettings({ ...state.settings }); } catch (err) { handleError(err); }
+}
+function bindNavSort() {
+  const nav = $('.nav');
+  if (!nav) return;
+  const start = (d) => {
+    d.active = true;
+    d.item.classList.add('nav-dragging');
+    document.body.classList.add('nav-sorting');
+    try { d.item.setPointerCapture(d.pid); } catch {}
+    navigator.vibrate?.(15);
+  };
+  const end = (cancel) => {
+    const d = navDrag;
+    navDrag = null;
+    if (!d) return;
+    clearTimeout(d.timer);
+    if (!d.active) return;
+    d.item.classList.remove('nav-dragging');
+    document.body.classList.remove('nav-sorting');
+    // 드래그 직후 링크 클릭(화면 이동) 막기
+    const block = (e) => { e.preventDefault(); e.stopPropagation(); };
+    d.item.addEventListener('click', block, { capture: true, once: true });
+    setTimeout(() => d.item.removeEventListener('click', block, { capture: true }), 400);
+    if (cancel) { d.items.forEach((a) => d.group.appendChild(a)); return; }
+    if (d.order !==$$(':scope > .nav-item', d.group).map(navKey).join('|')) saveNavOrder(d.group.dataset.navGroup);
+  };
+  nav.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const item = e.target.closest('.nav-item');
+    const group = item?.parentElement;
+    if (!item || !group?.dataset.navGroup) return;
+    const d = { item, group, pid: e.pointerId, x: e.clientX, y: e.clientY, active: false, touch: e.pointerType !== 'mouse', items: $$(':scope > .nav-item', group) };
+    d.order = d.items.map(navKey).join('|');
+    if (d.touch) d.timer = setTimeout(() => { if (navDrag === d) start(d); }, 380);
+    navDrag = d;
+  });
+  nav.addEventListener('pointermove', (e) => {
+    const d = navDrag;
+    if (!d || e.pointerId !== d.pid) return;
+    const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y);
+    if (!d.active) {
+      if (d.touch) { if (moved > 10) { clearTimeout(d.timer); navDrag = null; } return; } // 길게 누르기 전에 움직이면 스크롤
+      if (moved < 6) return;
+      start(d);
+    }
+    e.preventDefault();
+    const siblings = $$(':scope > .nav-item', d.group).filter((a) => a !== d.item);
+    const before = siblings.find((a) => { const r = a.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+    if (before) { if (d.item.nextElementSibling !== before) d.group.insertBefore(d.item, before); }
+    else if (d.group.lastElementChild !== d.item) d.group.appendChild(d.item);
+    // 목록 끝에서 자동 스크롤
+    const nr = nav.getBoundingClientRect();
+    if (e.clientY < nr.top + 30) nav.scrollTop -= 8;
+    else if (e.clientY > nr.bottom - 30) nav.scrollTop += 8;
+  });
+  nav.addEventListener('pointerup', () => end(false));
+  nav.addEventListener('pointercancel', () => end(true));
+  nav.addEventListener('dragstart', (e) => { if (e.target.closest?.('.nav-item')) e.preventDefault(); });
+  nav.addEventListener('contextmenu', (e) => { if (navDrag) e.preventDefault(); });
+  // 터치로 끄는 중에는 화면 스크롤을 막음
+  document.addEventListener('touchmove', (e) => { if (navDrag?.active) e.preventDefault(); }, { passive: false });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && navDrag?.active) end(true); });
 }
 
 /* ───────────────────────── 내 웹앱 (외부 링크) ───────────────────────── */
@@ -3543,6 +3737,7 @@ function resetFilters() {
 function bindEvents() {
   bindTodayEvents();
   bindThinkingEvents();
+  bindNavSort();
   window.addEventListener('hashchange', () => {
     state.route = parseHash();
     if (state.route.view !== 'finance') { financeUnlocked = false; financeLockMode = 'unlock'; }
