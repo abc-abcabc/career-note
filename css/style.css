@@ -1719,3 +1719,25 @@ body.nav-sorting, body.nav-sorting * { cursor: grabbing !important; }
 .re-cmp.fair .re-verdict b, .re-cmp.fair .re-verdict span { color: #60a5fa; }
 @media (max-width: 900px) { .re-cmp { grid-template-columns: 1fr 1fr; } .re-cmp .re-item-main { grid-column: 1 / -1; } }
 @media (max-width: 700px) { .re-item { grid-template-columns: 1fr auto; } .re-item .re-naver { grid-column: 1; } .re-refresh { margin-left: 0; } }
+/* 부동산 · 조건 검색 */
+.re-search { padding: 16px 18px; margin-bottom: 14px; display: grid; gap: 12px; }
+.re-search-grid { display: grid; grid-template-columns: 1.1fr 1.2fr 1.3fr .8fr .9fr; gap: 14px; align-items: start; }
+.re-search .field { display: grid; gap: 6px; min-width: 0; }
+.re-search .field > label { font-size: 12px; font-weight: 700; color: var(--text-2); }
+.re-search small.muted { font-size: 11px; }
+.re-range { display: flex; align-items: center; gap: 6px; }
+.re-range .input { min-width: 0; flex: 1; }
+.re-range span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.re-presets, .re-dong-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.re-presets button, .re-dong-list button { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); color: var(--text-2); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.re-presets button small, .re-dong-list button small { margin-left: 3px; font-weight: 500; color: var(--muted); }
+.re-presets button.on, .re-dong-list button.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+.re-presets button.on small, .re-dong-list button.on small { color: rgba(255,255,255,.8); }
+.re-search .re-jeonse { font-size: 12.5px; margin-top: 4px; }
+.re-dongs summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--text-2); padding: 4px 0; }
+.re-dongs summary b { margin-left: 6px; color: #2563eb; }
+.re-dongs[open] summary { margin-bottom: 8px; }
+.re-dong-clear { margin-top: 8px; }
+.re-search-foot { display: flex; justify-content: space-between; align-items: center; padding-top: 10px; border-top: 1px solid var(--border); }
+@media (max-width: 1180px) { .re-search-grid { grid-template-columns: 1fr 1fr; } .re-f-q { grid-column: 1 / -1; } }
+@media (max-width: 700px) { .re-search-grid { grid-template-columns: 1fr; } }
