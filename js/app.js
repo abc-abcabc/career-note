@@ -958,6 +958,35 @@ let reSection = 'items'; // items | market | compare
 let reEditId = null;
 const reLock = () => (state.settings.realestateLock && state.settings.realestateLock.hash ? state.settings.realestateLock : null);
 const reItems = () => (Array.isArray(state.settings.realestateItems) ? state.settings.realestateItems : []);
+/* 단지별 직접 적은 링크: settings.realestateLinks = { '지역코드|유형|단지명|동': 'https://…' } */
+const reLinks = () => (state.settings.realestateLinks && typeof state.settings.realestateLinks === 'object' ? state.settings.realestateLinks : {});
+const reLinkKey = (r) => [rePrefs.lawd, r.type, r.name, reDongOf(r)].join('|');
+/** 네이버 지도 검색 주소: 시 이름 + 동 + 단지명(다가구는 동까지만) */
+function reMapUrl(r) {
+  const city = reRegionName(rePrefs.lawd).replace(/^강원\s*/, '').replace(/^지역코드.*/, '');
+  const q = [city, r.dong, r.type === 'sh' ? '' : r.name].filter(Boolean).join(' ');
+  return `https://map.naver.com/p/search/${encodeURIComponent(q)}`;
+}
+const reNaverMapFor = (text) => `https://map.naver.com/p/search/${encodeURIComponent(text)}`;
+/** 단지 이름 칸: 이름(누르면 직접 적은 링크 또는 네이버 지도) + 링크 직접 적기 버튼 */
+function reNameCell(r, bold = true) {
+  const custom = reSafeLink(reLinks()[reLinkKey(r)]);
+  const label = esc(r.name || '(이름 없음)');
+  return `<span class="re-name"><a href="${esc(custom || reMapUrl(r))}" target="_blank" rel="noopener noreferrer" title="${custom ? '직접 적은 링크 열기' : '네이버 지도에서 보기'}">${bold ? `<b>${label}</b>` : label}<span class="re-name-ico">${custom ? '🔗' : '📍'}</span></a><button type="button" class="re-link-edit" data-re="link-edit" data-key="${esc(reLinkKey(r))}" data-name="${esc(r.name || r.dong)}" title="이 단지 링크 직접 적기" aria-label="링크 직접 적기">✎</button></span>`;
+}
+async function editReLink(key, name) {
+  const cur = reLinks()[key] || '';
+  const v = window.prompt(`'${name}'을(를) 누르면 열 주소를 적어 주세요.\n(네이버 부동산 단지 페이지, 네이버 지도 장소 링크 등 · 비우면 네이버 지도 검색으로 돌아가요)`, cur);
+  if (v === null) return;
+  const url = v.trim();
+  if (url && !reSafeLink(url)) { toast('http:// 또는 https:// 로 시작하는 주소를 적어 주세요.', 'error'); return; }
+  const links = { ...reLinks() };
+  if (url) links[key] = url.slice(0, 500); else delete links[key];
+  const settings = { ...state.settings, realestateLinks: links };
+  state.settings = settings;
+  try { await store.saveSettings(settings); toast(url ? '링크를 저장했어요.' : '네이버 지도 검색으로 되돌렸어요.'); } catch (err) { handleError(err); }
+  render();
+}
 
 const RE_PREFS_KEY = 'careernote-re-prefs';
 const rePrefs = (() => {
@@ -1004,8 +1033,15 @@ const RE_DEP_STEPS = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 1000
 const RE_DEP_PRESETS = [['5천 이하', '', 5000], ['5천~1억', 5000, 10000], ['1억~2억', 10000, 20000], ['2억~3억', 20000, 30000], ['3억 이상', 30000, '']];
 const rePy = (m2) => Math.round((Number(m2) || 0) / PYEONG * 10) / 10;
 const reM2 = (py) => Math.round((Number(py) || 0) * PYEONG * 100) / 100;
-/** 면적 표시: '59㎡ (17.8평)' */
-const reArea = (m2) => `${Math.round(Number(m2) * 10) / 10}㎡ <small class="muted">${rePy(m2)}평</small>`;
+/** 표의 면적 칸: '공급 / 전용'
+    국토부 자료에는 전용면적만 있어서, 아파트만 흔히 쓰는 비율(공급 ≈ 전용 × 1.33)로 공급면적을 추정해 '약'을 붙임.
+    오피스텔·빌라·다가구는 건물마다 비율 차이가 커서 전용만 표시. */
+const RE_SUPPLY_RATIO = 1.33;
+const reArea = (m2, type) => {
+  const ex = Math.round(Number(m2) * 10) / 10;
+  const sup = type === 'apt' && ex ? `<span class="re-supply">약 ${Math.round(ex * RE_SUPPLY_RATIO)}㎡</span>` : '<span class="re-supply muted">-</span>';
+  return `${sup}<span class="re-sep">/</span><b class="re-ex">${ex}㎡</b>`;
+};
 
 /* ───────── 잠금 ───────── */
 function viewRealestateLock() {
@@ -1203,7 +1239,7 @@ function reFilterPanel() {
 function viewRealestate() {
   if (!reUnlocked) return viewRealestateLock();
   const items = reItems();
-  const tabs = [['items', `관심 매물 ${items.length}`], ['market', '실거래 시세'], ['compare', '시세 비교']];
+  const tabs = [['items', `관심 매물 ${items.length}`], ['market', '시세 검색'], ['compare', '시세 비교']];
   const head = `<header class="page-head" style="--c:#f59e0b"><div class="ph-icon">🏠</div><div class="ph-text"><h1>부동산</h1><p>관심 전세 매물을 모으고 국토부 실거래가와 비교해요.</p></div>
     <div class="th-head-actions"><button type="button" class="icon-btn" data-re="lock-now" title="지금 잠그기" aria-label="지금 잠그기">🔒</button><button type="button" class="icon-btn" data-re="lock-change" title="비밀번호 변경" aria-label="비밀번호 변경">🔑</button></div></header>
     <nav class="finance-tabs" aria-label="부동산 화면">${tabs.map(([k, label]) => `<button type="button" class="${reSection === k ? 'active' : ''}" data-re="section" data-section="${k}">${label}</button>`).join('')}</nav>`;
@@ -1248,7 +1284,7 @@ function viewReItems() {
       <div class="re-item-main">
         <strong>${esc(it.name)}</strong>
         <span class="muted sm">${esc(meta)}</span>
-        <div class="re-item-tags">${it.source ? `<em>${esc(it.source)}</em>` : ''}${it.approvalDate ? `<em>사용승인 ${esc(fmtDate(it.approvalDate))}</em>` : ''}${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">매물 보기 ↗</a>` : ''}</div>
+        <div class="re-item-tags">${it.source ? `<em>${esc(it.source)}</em>` : ''}${it.approvalDate ? `<em>사용승인 ${esc(fmtDate(it.approvalDate))}</em>` : ''}${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">매물 보기 ↗</a>` : ''}<a href="${esc(reNaverMapFor([it.region, it.name].filter(Boolean).join(' ')))}" target="_blank" rel="noopener noreferrer">📍 네이버 지도</a></div>
         ${it.memo ? `<p class="re-memo">${esc(it.memo)}</p>` : ''}
       </div>
       <b class="re-price">${num(it.deposit) ? reMan(it.deposit) : '보증금 미입력'}</b>
@@ -1327,13 +1363,13 @@ function viewReMarket() {
       <section><span>보증금 평균</span><strong>${rows.length ? reMan(deposits.reduce((a, b) => a + b, 0) / rows.length) : '-'}</strong><small>만원 단위 반올림</small></section>
       <section><span>단지·면적 묶음</span><strong>${groups.size.toLocaleString('ko-KR')}곳</strong><small>${reMarket.failed ? `${reMarket.failed}건 불러오기 실패` : '국토부 신고 자료 기준'}</small></section>
     </div>
-    ${rows.length ? `<section class="card re-table-wrap"><h2>단지별 시세 <small class="muted">${sortLabel} · ${table.length > 150 ? '150곳만 표시 · ' : ''}행을 누르면 그 단지만 보여요</small></h2>
-      <div class="re-table-scroll"><table class="re-table"><thead><tr><th>단지</th><th>유형</th><th>동</th><th>면적</th><th>건축</th><th>건수</th><th>중간값</th><th>범위</th><th>최근 거래</th></tr></thead><tbody>
-      ${shownTable.map((g) => `<tr data-re-q="${esc(g.type === 'sh' ? reDongOf(g) : g.name)}" tabindex="0"><td><b>${esc(g.name || '(이름 없음)')}</b></td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td>${reArea(g.area)}</td><td>${esc(g.latest.buildYear || '-')}</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
+    ${rows.length ? `<section class="card re-table-wrap"><h2>단지별 시세 <small class="muted">${sortLabel} · ${table.length > 150 ? '150곳만 표시 · ' : ''}단지 이름: 지도 열기 · ✎: 링크 직접 적기 · 나머지 칸: 그 단지만 보기</small></h2>
+      <div class="re-table-scroll"><table class="re-table"><thead><tr><th>단지</th><th>유형</th><th>동</th><th title="공급면적은 아파트만 전용 × 1.33으로 추정한 값이에요">공급(추정) / 전용</th><th>건축</th><th>건수</th><th>중간값</th><th>범위</th><th>최근 거래</th></tr></thead><tbody>
+      ${shownTable.map((g) => `<tr data-re-q="${esc(g.type === 'sh' ? reDongOf(g) : g.name)}" tabindex="0"><td>${reNameCell(g)}</td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td class="re-area">${reArea(g.area, g.type)}</td><td>${esc(g.latest.buildYear || '-')}</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
       </tbody></table></div></section>
       <section class="card re-table-wrap"><h2>거래 목록 <small class="muted">${sortLabel} · ${rows.length > 100 ? `${rows.length.toLocaleString('ko-KR')}건 중 100건` : `${rows.length}건`}</small></h2>
-      <div class="re-table-scroll"><table class="re-table"><thead><tr><th>계약일</th><th>단지</th><th>유형</th><th>동</th><th>면적</th><th>층</th><th>건축</th><th>보증금</th><th>구분</th></tr></thead><tbody>
-      ${recent.map((r) => `<tr><td>${esc(fmtDate(r.date))}</td><td>${esc(r.name)}</td><td>${RE_TYPES[r.type]}</td><td>${esc(r.dong)}</td><td>${reArea(r.area)}</td><td>${esc(r.floor || '-')}</td><td>${esc(r.buildYear || '-')}</td><td><b>${price(r)}</b>${r.preDeposit && r.contractType === '갱신' ? ` <small class="muted">(종전 ${reMan(r.preDeposit)})</small>` : ''}</td><td>${esc(r.contractType || '-')}</td></tr>`).join('')}
+      <div class="re-table-scroll"><table class="re-table"><thead><tr><th>계약일</th><th>단지</th><th>유형</th><th>동</th><th title="공급면적은 아파트만 전용 × 1.33으로 추정한 값이에요">공급(추정) / 전용</th><th>층</th><th>건축</th><th>보증금</th><th>구분</th></tr></thead><tbody>
+      ${recent.map((r) => `<tr><td>${esc(fmtDate(r.date))}</td><td>${reNameCell(r, false)}</td><td>${RE_TYPES[r.type]}</td><td>${esc(r.dong)}</td><td class="re-area">${reArea(r.area, r.type)}</td><td>${esc(r.floor || '-')}</td><td>${esc(r.buildYear || '-')}</td><td><b>${price(r)}</b>${r.preDeposit && r.contractType === '갱신' ? ` <small class="muted">(종전 ${reMan(r.preDeposit)})</small>` : ''}</td><td>${esc(r.contractType || '-')}</td></tr>`).join('')}
       </tbody></table></div></section>` : '<div class="finance-empty">조건에 맞는 거래가 없어요. 조건을 넓혀 보세요.</div>'}`;
 }
 
@@ -1477,7 +1513,7 @@ function bindRealestateEvents() {
   });
   document.addEventListener('click', async (e) => {
     const tr = e.target.closest?.('[data-re-q]');
-    if (tr && state.route.view === 'realestate') { rePrefs.q = tr.dataset.reQ; saveRePrefs(); render(); return; }
+    if (tr && state.route.view === 'realestate' && !e.target.closest('a, button')) { rePrefs.q = tr.dataset.reQ; saveRePrefs(); render(); return; }
     const btn = e.target.closest?.('[data-re]');
     if (!btn) return;
     const act = btn.dataset.re;
@@ -1489,6 +1525,7 @@ function bindRealestateEvents() {
     else if (act === 'edit-cancel') { reEditId = null; render(); }
     else if (act === 'export') exportReCsv();
     else if (act === 'refresh') loadReMarket(true);
+    else if (act === 'link-edit') editReLink(btn.dataset.key, btn.dataset.name);
     else if (act === 'dep-preset') {
       const p = RE_DEP_PRESETS[Number(btn.dataset.i)];
       const on = p && String(rePrefs.depMin) === String(p[1]) && String(rePrefs.depMax) === String(p[2]);
@@ -1519,7 +1556,7 @@ function bindRealestateEvents() {
   });
   document.addEventListener('keydown', (e) => {
     const tr = e.target.closest?.('[data-re-q]');
-    if (tr && e.key === 'Enter') tr.click();
+    if (tr && e.key === 'Enter' && e.target === tr) tr.click();
   });
   document.addEventListener('change', async (e) => {
     const el = e.target;
