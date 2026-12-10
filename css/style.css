@@ -1741,3 +1741,11 @@ body.nav-sorting, body.nav-sorting * { cursor: grabbing !important; }
 .re-search-foot { display: flex; justify-content: space-between; align-items: center; padding-top: 10px; border-top: 1px solid var(--border); }
 @media (max-width: 1180px) { .re-search-grid { grid-template-columns: 1fr 1fr; } .re-f-q { grid-column: 1 / -1; } }
 @media (max-width: 700px) { .re-search-grid { grid-template-columns: 1fr; } }
+/* 부동산 · 면적 단위 전환 */
+.re-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 17px; }
+.re-label-row label { font-size: 12px; font-weight: 700; color: var(--text-2); }
+.re-unit-toggle { display: inline-flex; padding: 1px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.re-unit-toggle button { padding: 0 9px; line-height: 17px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.re-unit-toggle button.on { background: #2563eb; color: #fff; }
+.re-search select.input { padding-right: 6px; }
+.re-table td small.muted { margin-left: 3px; font-size: 11px; }

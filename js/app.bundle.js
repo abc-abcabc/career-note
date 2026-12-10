@@ -1714,7 +1714,7 @@ const reItems = () => (Array.isArray(state.settings.realestateItems) ? state.set
 
 const RE_PREFS_KEY = 'careernote-re-prefs';
 const rePrefs = (() => {
-  const base = { lawd: '51110', types: ['apt', 'offi', 'rh', 'sh'], months: 6, jeonseOnly: true, q: '', depMin: '', depMax: '', areaMin: '', areaMax: '', yearMin: '', dongs: [], sort: 'count' };
+  const base = { lawd: '51110', types: ['apt', 'offi', 'rh', 'sh'], months: 6, jeonseOnly: true, q: '', depMin: '', depMax: '', areaMin: '', areaMax: '', yearMin: '', dongs: [], sort: 'count', areaUnit: 'm2' };
   try { return { ...base, ...JSON.parse(localStorage.getItem(RE_PREFS_KEY) || '{}') }; } catch { return base; }
 })();
 const saveRePrefs = () => { try { localStorage.setItem(RE_PREFS_KEY, JSON.stringify(rePrefs)); } catch { /* 무시 */ } };
@@ -1752,6 +1752,13 @@ const RE_SORTS = [['count', '거래 많은 순'], ['price', '보증금 낮은 �
 const reDongOf = (r) => String(r.dong || '').split(' ')[0];
 const reNumOr = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
 let reDongOpen = false;
+const PYEONG = 3.3058;
+const RE_DEP_STEPS = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 12000, 15000, 18000, 20000, 25000, 30000, 35000, 40000, 50000, 70000];
+const RE_DEP_PRESETS = [['5천 이하', '', 5000], ['5천~1억', 5000, 10000], ['1억~2억', 10000, 20000], ['2억~3억', 20000, 30000], ['3억 이상', 30000, '']];
+const rePy = (m2) => Math.round((Number(m2) || 0) / PYEONG * 10) / 10;
+const reM2 = (py) => Math.round((Number(py) || 0) * PYEONG * 100) / 100;
+/** 면적 표시: '59㎡ (17.8평)' */
+const reArea = (m2) => `${Math.round(Number(m2) * 10) / 10}㎡ <small class="muted">${rePy(m2)}평</small>`;
 
 /* ───────── 잠금 ───────── */
 function viewRealestateLock() {
@@ -1910,13 +1917,29 @@ function reFilterPanel() {
   const sel = rePrefs.dongs || [];
   const presetOn = ([, mn, mx]) => String(rePrefs.areaMin) === String(mn) && String(rePrefs.areaMax) === String(mx);
   const n = reFilterCount();
+  const unit = rePrefs.areaUnit === 'py' ? 'py' : 'm2';
+  const depOpts = (k, none) => {
+    const cur = reNumOr(rePrefs[k]);
+    const steps = cur !== null && !RE_DEP_STEPS.includes(cur) ? [...RE_DEP_STEPS, cur].sort((a, b) => a - b) : RE_DEP_STEPS;
+    return `<option value="">${none}</option>${steps.map((x) => `<option value="${x}" ${cur === x ? 'selected' : ''}>${reMan(x)}</option>`).join('')}`;
+  };
+  const presetDepOn = ([, mn, mx]) => String(rePrefs.depMin) === String(mn) && String(rePrefs.depMax) === String(mx);
+  const areaVal = (k) => { const x = reNumOr(rePrefs[k]); return x === null ? '' : unit === 'py' ? rePy(x) : Math.round(x * 100) / 100; };
+  const areaHint = () => {
+    const a = reNumOr(rePrefs.areaMin), b = reNumOr(rePrefs.areaMax);
+    if (a === null && b === null) return '1평 = 3.3058㎡ · 단위를 바꿔도 조건은 그대로예요';
+    const f = (x) => (x === null ? '' : unit === 'py' ? `${Math.round(x * 10) / 10}㎡` : `${rePy(x)}평`);
+    return `= ${f(a) || '0'} ~ ${f(b) || '제한 없음'}`;
+  };
   return `<section class="card re-search">
     <div class="re-search-grid">
       <div class="field re-f-q"><label for="re-q">단지명·동</label><input type="search" class="input" id="re-q" placeholder="🔍 예: 퇴계동, 두산위브" value="${v('q')}" autocomplete="off"></div>
-      <div class="field"><label for="re-dep-min">보증금 (만원)</label><div class="re-range"><input class="input" id="re-dep-min" data-re-num="depMin" type="number" min="0" step="500" placeholder="최소" value="${v('depMin')}"><span>~</span><input class="input" id="re-dep-max" data-re-num="depMax" type="number" min="0" step="500" placeholder="최대" value="${v('depMax')}"></div>
-        <small class="muted">${reNumOr(rePrefs.depMin) !== null || reNumOr(rePrefs.depMax) !== null ? `${reNumOr(rePrefs.depMin) !== null ? reMan(rePrefs.depMin) : '0'} ~ ${reNumOr(rePrefs.depMax) !== null ? reMan(rePrefs.depMax) : '제한 없음'}` : '예: 8000 ~ 15000 → 8,000만 ~ 1억 5,000만'}</small></div>
-      <div class="field"><label for="re-area-min">전용면적 (㎡)</label><div class="re-range"><input class="input" id="re-area-min" data-re-num="areaMin" type="number" min="0" step="1" placeholder="최소" value="${v('areaMin')}"><span>~</span><input class="input" id="re-area-max" data-re-num="areaMax" type="number" min="0" step="1" placeholder="최대" value="${v('areaMax')}"></div>
-        <div class="re-presets">${RE_AREA_PRESETS.map((p, i) => `<button type="button" class="${presetOn(p) ? 'on' : ''}" data-re="area-preset" data-i="${i}">${p[0]}<small>${p[1] || 0}~${p[2] || ''}</small></button>`).join('')}</div></div>
+      <div class="field"><label for="re-dep-min">보증금</label><div class="re-range"><select class="input" id="re-dep-min" data-re-num="depMin">${depOpts('depMin', '최소 없음')}</select><span>~</span><select class="input" id="re-dep-max" data-re-num="depMax">${depOpts('depMax', '최대 없음')}</select></div>
+        <div class="re-presets">${RE_DEP_PRESETS.map((p, i) => `<button type="button" class="${presetDepOn(p) ? 'on' : ''}" data-re="dep-preset" data-i="${i}">${p[0]}</button>`).join('')}</div></div>
+      <div class="field"><div class="re-label-row"><label for="re-area-min">전용면적</label><div class="re-unit-toggle" role="group" aria-label="면적 단위">${[['m2', '㎡'], ['py', '평']].map(([k, l]) => `<button type="button" class="${unit === k ? 'on' : ''}" data-re="area-unit" data-unit="${k}">${l}</button>`).join('')}</div></div>
+        <div class="re-range"><input class="input" id="re-area-min" data-re-area="areaMin" type="number" min="0" step="${unit === 'py' ? '0.5' : '1'}" placeholder="최소" value="${areaVal('areaMin')}"><span>~</span><input class="input" id="re-area-max" data-re-area="areaMax" type="number" min="0" step="${unit === 'py' ? '0.5' : '1'}" placeholder="최대" value="${areaVal('areaMax')}"><span class="re-unit">${unit === 'py' ? '평' : '㎡'}</span></div>
+        <small class="muted">${areaHint()}</small>
+        <div class="re-presets">${RE_AREA_PRESETS.map((p, i) => `<button type="button" class="${presetOn(p) ? 'on' : ''}" data-re="area-preset" data-i="${i}">${p[0]}<small>${unit === 'py' ? `${p[1] ? rePy(p[1]) : 0}~${p[2] ? rePy(p[2]) : ''}평` : `${p[1] || 0}~${p[2] || ''}㎡`}</small></button>`).join('')}</div></div>
       <div class="field"><label for="re-year-min">건축년도</label><div class="re-range"><input class="input" id="re-year-min" data-re-num="yearMin" type="number" min="1950" max="2100" step="1" placeholder="예: 2010" value="${v('yearMin')}"><span class="re-unit">년 이후</span></div></div>
       <div class="field"><label for="re-sort">정렬</label><select class="input" id="re-sort">${RE_SORTS.map(([k, l]) => `<option value="${k}" ${rePrefs.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <label class="re-jeonse"><input type="checkbox" id="re-jeonse" ${rePrefs.jeonseOnly ? 'checked' : ''}> 전세만 (월세 빼기)</label></div>
@@ -1973,7 +1996,7 @@ function viewReItems() {
   const naverCls = (s) => ({ '네이버 확인': 'ok', '가격 다름': 'warn', '매물 없음': 'bad' }[s] || '');
   const cards = items.map((it) => {
     const link = reSafeLink(it.link);
-    const meta = [RE_TYPES[it.houseType] || '', it.region, num(it.area) ? `${it.area}㎡` : '', [it.dong, it.floor].filter(Boolean).join(' '), it.moveIn].filter(Boolean).join(' · ');
+    const meta = [RE_TYPES[it.houseType] || '', it.region, num(it.area) ? `${it.area}㎡(${rePy(it.area)}평)` : '', [it.dong, it.floor].filter(Boolean).join(' '), it.moveIn].filter(Boolean).join(' · ');
     return `<article class="re-item">
       <div class="re-item-main">
         <strong>${esc(it.name)}</strong>
@@ -2059,11 +2082,11 @@ function viewReMarket() {
     </div>
     ${rows.length ? `<section class="card re-table-wrap"><h2>단지별 시세 <small class="muted">${sortLabel} · ${table.length > 150 ? '150곳만 표시 · ' : ''}행을 누르면 그 단지만 보여요</small></h2>
       <div class="re-table-scroll"><table class="re-table"><thead><tr><th>단지</th><th>유형</th><th>동</th><th>면적</th><th>건축</th><th>건수</th><th>중간값</th><th>범위</th><th>최근 거래</th></tr></thead><tbody>
-      ${shownTable.map((g) => `<tr data-re-q="${esc(g.type === 'sh' ? reDongOf(g) : g.name)}" tabindex="0"><td><b>${esc(g.name || '(이름 없음)')}</b></td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td>${g.area}㎡</td><td>${esc(g.latest.buildYear || '-')}</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
+      ${shownTable.map((g) => `<tr data-re-q="${esc(g.type === 'sh' ? reDongOf(g) : g.name)}" tabindex="0"><td><b>${esc(g.name || '(이름 없음)')}</b></td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td>${reArea(g.area)}</td><td>${esc(g.latest.buildYear || '-')}</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
       </tbody></table></div></section>
       <section class="card re-table-wrap"><h2>거래 목록 <small class="muted">${sortLabel} · ${rows.length > 100 ? `${rows.length.toLocaleString('ko-KR')}건 중 100건` : `${rows.length}건`}</small></h2>
       <div class="re-table-scroll"><table class="re-table"><thead><tr><th>계약일</th><th>단지</th><th>유형</th><th>동</th><th>면적</th><th>층</th><th>건축</th><th>보증금</th><th>구분</th></tr></thead><tbody>
-      ${recent.map((r) => `<tr><td>${esc(fmtDate(r.date))}</td><td>${esc(r.name)}</td><td>${RE_TYPES[r.type]}</td><td>${esc(r.dong)}</td><td>${r.area}㎡</td><td>${esc(r.floor || '-')}</td><td>${esc(r.buildYear || '-')}</td><td><b>${price(r)}</b>${r.preDeposit && r.contractType === '갱신' ? ` <small class="muted">(종전 ${reMan(r.preDeposit)})</small>` : ''}</td><td>${esc(r.contractType || '-')}</td></tr>`).join('')}
+      ${recent.map((r) => `<tr><td>${esc(fmtDate(r.date))}</td><td>${esc(r.name)}</td><td>${RE_TYPES[r.type]}</td><td>${esc(r.dong)}</td><td>${reArea(r.area)}</td><td>${esc(r.floor || '-')}</td><td>${esc(r.buildYear || '-')}</td><td><b>${price(r)}</b>${r.preDeposit && r.contractType === '갱신' ? ` <small class="muted">(종전 ${reMan(r.preDeposit)})</small>` : ''}</td><td>${esc(r.contractType || '-')}</td></tr>`).join('')}
       </tbody></table></div></section>` : '<div class="finance-empty">조건에 맞는 거래가 없어요. 조건을 넓혀 보세요.</div>'}`;
 }
 
@@ -2098,7 +2121,7 @@ function viewReCompare() {
     const verdict = diff === null ? '' : diff > 5 ? 'high' : diff < -5 ? 'low' : 'fair';
     const label = { high: '시세보다 높음', low: '시세보다 낮음', fair: '시세 수준' }[verdict] || (m.length ? '보증금 미입력' : '비교할 거래 없음');
     return `<article class="re-cmp ${verdict}">
-      <div class="re-item-main"><strong>${esc(it.name)}</strong><span class="muted sm">${esc([RE_TYPES[it.houseType], num(it.area) ? `${it.area}㎡` : '면적 미입력', it.region].filter(Boolean).join(' · '))}</span>
+      <div class="re-item-main"><strong>${esc(it.name)}</strong><span class="muted sm">${esc([RE_TYPES[it.houseType], num(it.area) ? `${it.area}㎡(${rePy(it.area)}평)` : '면적 미입력', it.region].filter(Boolean).join(' · '))}</span>
         ${m.length ? '' : it.houseType === 'sh' ? `<span class="muted sm">같은 동·비슷한 면적의 다가구 전세 거래가 없어요. <b>지역</b> 칸에 '효자동'처럼 동 이름이 들어 있는지 확인해 주세요.</span>` : `<span class="muted sm">국토부 자료에서 이름을 찾지 못했어요. 매물 수정에서 <b>실거래 단지명</b>을 적어 보세요.</span>`}</div>
       <div class="re-cmp-cell"><span>매물 보증금</span><b>${num(it.deposit) ? reMan(it.deposit) : '-'}</b></div>
       <div class="re-cmp-cell"><span>실거래 중간값</span><b>${med ? reMan(med) : '-'}</b><small>${m.length}건</small></div>
@@ -2219,6 +2242,12 @@ function bindRealestateEvents() {
     else if (act === 'edit-cancel') { reEditId = null; render(); }
     else if (act === 'export') exportReCsv();
     else if (act === 'refresh') loadReMarket(true);
+    else if (act === 'dep-preset') {
+      const p = RE_DEP_PRESETS[Number(btn.dataset.i)];
+      const on = p && String(rePrefs.depMin) === String(p[1]) && String(rePrefs.depMax) === String(p[2]);
+      rePrefs.depMin = on ? '' : String(p[1]); rePrefs.depMax = on ? '' : String(p[2]);
+      saveRePrefs(); render();
+    } else if (act === 'area-unit') { rePrefs.areaUnit = btn.dataset.unit === 'py' ? 'py' : 'm2'; saveRePrefs(); render(); }
     else if (act === 'area-preset') {
       const p = RE_AREA_PRESETS[Number(btn.dataset.i)];
       const on = p && String(rePrefs.areaMin) === String(p[1]) && String(rePrefs.areaMax) === String(p[2]);
@@ -2269,7 +2298,11 @@ function bindRealestateEvents() {
       saveRePrefs(); render();
     } else if (el.id === 're-months') { rePrefs.months = Number(el.value) || 6; saveRePrefs(); render(); }
     else if (el.id === 're-sort') { rePrefs.sort = el.value; saveRePrefs(); render(); }
-    else if (el.dataset?.reNum) { rePrefs[el.dataset.reNum] = el.value === '' ? '' : String(Math.max(0, Number(el.value) || 0)); saveRePrefs(); render(); }
+    else if (el.dataset?.reArea) {
+      const x = el.value === '' ? '' : Math.max(0, Number(el.value) || 0);
+      rePrefs[el.dataset.reArea] = x === '' ? '' : String(rePrefs.areaUnit === 'py' ? reM2(x) : x);
+      saveRePrefs(); render();
+    } else if (el.dataset?.reNum) { rePrefs[el.dataset.reNum] = el.value === '' ? '' : String(Math.max(0, Number(el.value) || 0)); saveRePrefs(); render(); }
     else if (el.id === 're-jeonse') { rePrefs.jeonseOnly = el.checked; saveRePrefs(); render(); }
   });
   document.addEventListener('toggle', (e) => { if (e.target.classList?.contains('re-dongs')) reDongOpen = e.target.open; }, true);
