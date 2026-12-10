@@ -1669,3 +1669,53 @@ body.nav-sorting, body.nav-sorting * { cursor: grabbing !important; }
   .yr-summary { grid-template-columns: 1fr; }
   .yr-main strong { font-size: 28px; }
 }
+
+/* ───────── 부동산 ───────── */
+.re-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.re-toolbar .muted { flex-basis: 100%; font-size: 11.5px; line-height: 1.5; }
+.re-file { cursor: pointer; }
+.re-items, .re-cmps { display: grid; gap: 9px; }
+.re-item { display: grid; grid-template-columns: minmax(0, 1fr) auto 128px auto; gap: 12px; align-items: center; padding: 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); }
+.re-item-main { display: grid; gap: 4px; min-width: 0; }
+.re-item-main strong { font-size: 15px; }
+.re-item-tags { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; }
+.re-item-tags em { font-style: normal; padding: 3px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
+.re-item-tags a { padding: 3px 8px; border-radius: 999px; color: #60a5fa; background: rgba(59,130,246,.12); text-decoration: none; font-weight: 700; }
+.re-memo { margin: 2px 0 0; color: var(--text-2); font-size: 12.5px; white-space: pre-wrap; }
+.re-price { font: 800 18px var(--font-num); white-space: nowrap; color: #f59e0b; }
+.re-naver { height: 34px; font-size: 12.5px; padding: 0 8px; }
+.re-naver.ok { color: #34d399; } .re-naver.warn { color: #fbbf24; } .re-naver.bad { color: #fb7185; }
+.re-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; padding: 16px 18px; margin-bottom: 14px; }
+.re-controls .field { display: grid; gap: 6px; min-width: 150px; }
+.re-controls label, .re-label { font-size: 12px; font-weight: 700; color: var(--text-2); }
+.re-checks { display: flex; gap: 12px; height: 40px; align-items: center; font-size: 13.5px; }
+.re-checks label { display: flex; gap: 5px; align-items: center; font-weight: 600; color: var(--text); cursor: pointer; }
+.re-refresh { margin-left: auto; }
+.re-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.re-filters #re-q { flex: 1 1 240px; }
+.re-filters select { width: auto; }
+.re-jeonse { display: flex; gap: 6px; align-items: center; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.re-table-wrap { padding: 18px; margin-bottom: 14px; }
+.re-table-wrap h2 { font-size: 15px; margin-bottom: 12px; }
+.re-table-wrap h2 small { font-weight: 500; font-size: 12px; margin-left: 6px; }
+.re-table-scroll { overflow-x: auto; }
+.re-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.re-table th { text-align: left; padding: 9px 10px; color: var(--muted); font-size: 12px; font-weight: 700; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.re-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.re-table tbody tr[data-re-q] { cursor: pointer; }
+.re-table tbody tr:hover { background: var(--surface-2); }
+.re-notice { line-height: 1.7; }
+.re-notice code { padding: 1px 6px; border-radius: 6px; background: var(--surface-2); }
+.re-notice .btn { margin-top: 10px; }
+.re-cmp-note { margin: 0 0 12px; }
+.re-cmp { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(0, 1fr)); gap: 12px; align-items: center; padding: 15px; border: 1px solid var(--border); border-left: 4px solid var(--border-2); border-radius: 14px; background: var(--surface-2); }
+.re-cmp.high { border-left-color: #fb7185; } .re-cmp.low { border-left-color: #34d399; } .re-cmp.fair { border-left-color: #60a5fa; }
+.re-cmp-cell { display: grid; gap: 3px; }
+.re-cmp-cell span { color: var(--muted); font-size: 11.5px; font-weight: 700; }
+.re-cmp-cell b { font: 800 15px var(--font-num); }
+.re-cmp-cell small { color: var(--muted); font-size: 11px; }
+.re-cmp.high .re-verdict b, .re-cmp.high .re-verdict span { color: #fb7185; }
+.re-cmp.low .re-verdict b, .re-cmp.low .re-verdict span { color: #34d399; }
+.re-cmp.fair .re-verdict b, .re-cmp.fair .re-verdict span { color: #60a5fa; }
+@media (max-width: 900px) { .re-cmp { grid-template-columns: 1fr 1fr; } .re-cmp .re-item-main { grid-column: 1 / -1; } }
+@media (max-width: 700px) { .re-item { grid-template-columns: 1fr auto; } .re-item .re-naver { grid-column: 1; } .re-refresh { margin-left: 0; } }

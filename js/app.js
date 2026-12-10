@@ -159,11 +159,11 @@ function parseHash() {
   const [view, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (view === 'c' && arg === 'health') { state.growthView = 'health'; return { view: 'category', cat: 'dailylog' }; }
   if (view === 'c' && CATEGORY_MAP[arg]) return { view: 'category', cat: arg };
-  if (['dashboard', 'today', 'thinking', 'news', 'timeline', 'challenges', 'finance', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
+  if (['dashboard', 'today', 'thinking', 'news', 'timeline', 'challenges', 'finance', 'realestate', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
   return { view: 'dashboard', cat: null };
 }
 
-const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', thinking: 'Thinking', news: '교육뉴스', timeline: '타임라인', finance: '금융', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
+const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', thinking: 'Thinking', news: '교육뉴스', timeline: '타임라인', finance: '금융', realestate: '부동산', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
 
 function viewChallenges() {
   const year = state.challengeYear;
@@ -933,6 +933,548 @@ async function forgotThinkingLock() {
   }
 }
 
+/* ───────────────────────── 부동산 ─────────────────────────
+   관심 매물(직접 입력·CSV) + 국토부 전월세 실거래가(/api/rent) + 시세 비교.
+   매물은 settings.realestateItems, 잠금 해시는 settings.realestateLock(금융·Thinking과 따로)에 보관. */
+const RE_TYPES = { apt: '아파트', offi: '오피스텔', rh: '빌라', sh: '다가구(원룸 건물)' };
+const RE_NAVER = ['미확인', '네이버 확인', '가격 다름', '매물 없음'];
+const RE_REGIONS = [
+  ['51110', '강원 춘천시'], ['51130', '강원 원주시'], ['51150', '강원 강릉시'], ['51170', '강원 동해시'], ['51190', '강원 태백시'],
+  ['51210', '강원 속초시'], ['51230', '강원 삼척시'], ['51720', '강원 홍천군'], ['51730', '강원 횡성군'], ['51750', '강원 영월군'],
+  ['51760', '강원 평창군'], ['51770', '강원 정선군'], ['51780', '강원 철원군'], ['51790', '강원 화천군'], ['51800', '강원 양구군'],
+  ['51810', '강원 인제군'], ['51820', '강원 고성군'], ['51830', '강원 양양군'],
+];
+const RE_CSV_COLS = [
+  ['name', '단지'], ['houseType', '유형'], ['region', '지역'], ['deposit', '전세보증금(만원)'], ['area', '전용면적(㎡)'],
+  ['dong', '동'], ['floor', '층'], ['approvalDate', '사용승인일'], ['moveIn', '입주 가능일'], ['source', '출처'],
+  ['link', '매물 링크'], ['naverStatus', '네이버 확인 상태'], ['matchName', '실거래 단지명'], ['memo', '메모'],
+];
+
+let reUnlocked = false;
+let reLockMode = 'unlock'; // unlock | change
+let reLockFails = 0;
+let reLockUntil = 0;
+let reSection = 'items'; // items | market | compare
+let reEditId = null;
+const reLock = () => (state.settings.realestateLock && state.settings.realestateLock.hash ? state.settings.realestateLock : null);
+const reItems = () => (Array.isArray(state.settings.realestateItems) ? state.settings.realestateItems : []);
+
+const RE_PREFS_KEY = 'careernote-re-prefs';
+const rePrefs = (() => {
+  const base = { lawd: '51110', types: ['apt', 'offi', 'rh', 'sh'], months: 6, jeonseOnly: true, area: 'all', q: '' };
+  try { return { ...base, ...JSON.parse(localStorage.getItem(RE_PREFS_KEY) || '{}') }; } catch { return base; }
+})();
+const saveRePrefs = () => { try { localStorage.setItem(RE_PREFS_KEY, JSON.stringify(rePrefs)); } catch { /* 무시 */ } };
+
+const reCache = new Map(); // `${type}-${lawd}-${ym}` → rows
+const reMarket = { key: '', loading: false, rows: [], error: '', failed: 0, done: 0, total: 0 };
+
+/** 만원 단위 금액 → '2억 9,000만' */
+function reMan(n) {
+  n = Math.round(Number(n) || 0);
+  if (!n) return '0';
+  const eok = Math.floor(n / 10000), rest = n % 10000;
+  return eok ? `${eok}억${rest ? ` ${rest.toLocaleString('ko-KR')}만` : ''}` : `${rest.toLocaleString('ko-KR')}만`;
+}
+const reMedian = (arr) => {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a, b) => a - b), mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+};
+const reNorm = (s) => String(s || '').replace(/\(.*?\)/g, '').replace(/[\s·.\-_]/g, '').replace(/^(강원특별자치도|강원도|강원)?(춘천시|춘천|원주시|원주|강릉시|강릉)?/, '').toLowerCase();
+const reSafeLink = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '');
+const reRegionName = (code) => (RE_REGIONS.find(([c]) => c === code) || [code, `지역코드 ${code}`])[1];
+function reMonths(n) {
+  const out = [];
+  const d = new Date();
+  d.setDate(1);
+  for (let i = 0; i < n; i += 1) {
+    out.push(`${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`);
+    d.setMonth(d.getMonth() - 1);
+  }
+  return out;
+}
+const reAreaOk = (a) => rePrefs.area === 'all'
+  || (rePrefs.area === 's' && a < 60) || (rePrefs.area === 'm' && a >= 60 && a <= 85) || (rePrefs.area === 'l' && a > 85);
+
+/* ───────── 잠금 ───────── */
+function viewRealestateLock() {
+  const lock = reLock();
+  const setup = !lock || reLockMode === 'change';
+  const head = `<header class="page-head" style="--c:#f59e0b"><div class="ph-icon">🔒</div><div class="ph-text"><h1>부동산</h1><p>관심 매물과 시세는 비밀번호를 입력해야 볼 수 있어요.</p></div></header>`;
+  if (setup) {
+    return `${head}<form class="card finance-lock" id="re-lock-setup" autocomplete="off">
+      <div class="fl-icon">🔐</div>
+      <h2>${lock ? '부동산 비밀번호 변경' : '부동산 비밀번호 설정'}</h2>
+      <p class="muted sm">부동산 탭을 열 때마다 입력할 비밀번호를 정해 주세요. (4자 이상, 금융·Thinking 비밀번호와는 따로 관리돼요)</p>
+      <input type="text" name="username" autocomplete="username" value="career-note-realestate" hidden>
+      <div class="field"><label for="rl-new">새 비밀번호</label><input class="input" id="rl-new" name="pw" type="password" minlength="4" maxlength="64" autocomplete="new-password" required></div>
+      <div class="field"><label for="rl-new2">새 비밀번호 확인</label><input class="input" id="rl-new2" name="pw2" type="password" minlength="4" maxlength="64" autocomplete="new-password" required></div>
+      <p class="finance-form-status" id="rl-status" role="status" aria-live="polite"></p>
+      <div class="finance-form-actions">${lock ? '<button type="button" class="btn btn-ghost" data-re="lock-cancel">취소</button>' : ''}<button class="btn btn-primary" type="submit">저장</button></div>
+    </form>`;
+  }
+  const wait = Math.max(0, Math.ceil((reLockUntil - Date.now()) / 1000));
+  return `${head}<form class="card finance-lock" id="re-lock-form" autocomplete="off">
+    <div class="fl-icon">🔒</div>
+    <h2>부동산 탭이 잠겨 있어요</h2>
+    <p class="muted sm">지정한 부동산 비밀번호를 입력하세요.</p>
+    <input type="text" name="username" autocomplete="username" value="career-note-realestate" hidden>
+    <div class="field"><label for="rl-pw">비밀번호</label><input class="input" id="rl-pw" name="pw" type="password" maxlength="64" autocomplete="current-password" required></div>
+    <p class="finance-form-status ${wait ? 'error' : ''}" id="rl-status" role="status" aria-live="polite">${wait ? `여러 번 틀렸어요. ${wait}초 뒤에 다시 시도해 주세요.` : ''}</p>
+    <div class="finance-form-actions"><button class="btn btn-primary" type="submit">잠금 해제</button></div>
+    <button type="button" class="fl-forgot" data-re="lock-forgot">비밀번호를 잊었어요</button>
+  </form>`;
+}
+async function submitRealestateLock(form) {
+  const status = $('#rl-status');
+  const setStatus = (msg, cls = 'error') => { status.textContent = msg; status.className = `finance-form-status ${cls}`; };
+  const fd = Object.fromEntries(new FormData(form));
+  const btn = form.querySelector('button[type="submit"]');
+  if (form.id === 're-lock-setup') {
+    const pw = String(fd.pw || '');
+    if (pw.length < 4) return setStatus('비밀번호는 4자 이상이어야 해요.');
+    if (pw !== fd.pw2) return setStatus('두 비밀번호가 서로 달라요.');
+    btn.disabled = true;
+    setStatus('저장하고 있어요…', 'saving');
+    try {
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const lock = { salt, hash: await hashFinancePassword(pw, salt), iter: FIN_LOCK_ITER, updatedAt: new Date().toISOString() };
+      const settings = { ...state.settings, realestateLock: lock };
+      await store.saveSettings(settings);
+      state.settings = settings;
+      reUnlocked = true;
+      reLockMode = 'unlock';
+      render();
+      toast('부동산 비밀번호를 저장했어요.');
+    } catch (err) { btn.disabled = false; setStatus('저장하지 못했어요.'); handleError(err); }
+    return;
+  }
+  const lock = reLock();
+  if (!lock) { render(); return; }
+  if (Date.now() < reLockUntil) return setStatus(`여러 번 틀렸어요. ${Math.ceil((reLockUntil - Date.now()) / 1000)}초 뒤에 다시 시도해 주세요.`);
+  btn.disabled = true;
+  const ok = (await hashFinancePassword(String(fd.pw || ''), lock.salt, lock.iter || FIN_LOCK_ITER)) === lock.hash;
+  btn.disabled = false;
+  if (ok) { reUnlocked = true; reLockFails = 0; render(); return; }
+  reLockFails += 1;
+  const input = $('#rl-pw');
+  input.value = '';
+  input.focus();
+  if (reLockFails >= 5) {
+    reLockUntil = Date.now() + 30000;
+    reLockFails = 0;
+    return setStatus('5번 틀렸어요. 30초 뒤에 다시 시도해 주세요.');
+  }
+  setStatus(`비밀번호가 맞지 않아요. (${reLockFails}/5)`);
+}
+async function forgotRealestateLock() {
+  const ok = await confirmDialog('부동산 비밀번호 재설정', '로그인한 Google 계정으로 본인 확인을 한 뒤 새 비밀번호를 정할 수 있어요. 계속할까요?', '본인 확인');
+  if (!ok) return;
+  try {
+    await store.reauth();
+    const settings = { ...state.settings, realestateLock: null };
+    await store.saveSettings(settings);
+    state.settings = settings;
+    reUnlocked = false;
+    reLockMode = 'unlock';
+    render();
+    toast('본인 확인이 끝났어요. 새 비밀번호를 정해 주세요.');
+  } catch (err) {
+    if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') return;
+    if (err?.code === 'auth/user-mismatch') { toast('로그인한 계정과 같은 Google 계정을 선택해 주세요.', 'error'); return; }
+    handleError(err);
+  }
+}
+
+/* ───────── 실거래가 불러오기 ───────── */
+const reMarketKey = () => `${rePrefs.lawd}|${rePrefs.types.join(',')}|${rePrefs.months}`;
+async function loadReMarket(force = false) {
+  const key = reMarketKey();
+  if (!force && (reMarket.key === key && (reMarket.loading || reMarket.total))) return;
+  if (force) [...reCache.keys()].filter((k) => k.includes(`-${rePrefs.lawd}-`)).forEach((k) => reCache.delete(k));
+  const tasks = [];
+  rePrefs.types.forEach((type) => reMonths(rePrefs.months).forEach((ym) => tasks.push({ type, ym })));
+  Object.assign(reMarket, { key, loading: true, rows: [], error: '', failed: 0, done: 0, total: tasks.length });
+  if (!tasks.length) { reMarket.loading = false; render(); return; }
+  if (reOnScreen()) render();
+  const rows = [];
+  let i = 0;
+  const worker = async () => {
+    while (i < tasks.length) {
+      const { type, ym } = tasks[i++];
+      const ck = `${type}-${rePrefs.lawd}-${ym}`;
+      try {
+        if (!reCache.has(ck)) {
+          const r = await fetch(`/api/rent?type=${type}&lawd=${rePrefs.lawd}&ym=${ym}`);
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            if (body.error === 'no-key') reMarket.error = 'no-key';
+            else if (!reMarket.error) reMarket.error = body.message || `서버 응답 ${r.status}`;
+            throw new Error('fetch');
+          }
+          reCache.set(ck, body.rows || []);
+        }
+        if (reMarket.key === key) rows.push(...reCache.get(ck));
+      } catch { reMarket.failed += 1; }
+      if (reMarket.key !== key) return;
+      reMarket.done += 1;
+      const p = $('#re-progress');
+      if (p) p.textContent = `${reMarket.done} / ${reMarket.total}`;
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  if (reMarket.key !== key) return;
+  reMarket.rows = rows;
+  reMarket.loading = false;
+  if (reOnScreen()) render();
+}
+const reOnScreen = () => state.route.view === 'realestate' && reUnlocked;
+const reNeedsMarket = () => reSection === 'market' || reSection === 'compare';
+
+function reFilteredRows() {
+  const q = reNorm(rePrefs.q);
+  return reMarket.rows.filter((r) => (!rePrefs.jeonseOnly || !r.monthly) && reAreaOk(r.area)
+    && (!q || reNorm(r.name).includes(q) || reNorm(r.dong).includes(q)));
+}
+
+/* ───────── 화면 ───────── */
+function viewRealestate() {
+  if (!reUnlocked) return viewRealestateLock();
+  const items = reItems();
+  const tabs = [['items', `관심 매물 ${items.length}`], ['market', '실거래 시세'], ['compare', '시세 비교']];
+  const head = `<header class="page-head" style="--c:#f59e0b"><div class="ph-icon">🏠</div><div class="ph-text"><h1>부동산</h1><p>관심 전세 매물을 모으고 국토부 실거래가와 비교해요.</p></div>
+    <div class="th-head-actions"><button type="button" class="icon-btn" data-re="lock-now" title="지금 잠그기" aria-label="지금 잠그기">🔒</button><button type="button" class="icon-btn" data-re="lock-change" title="비밀번호 변경" aria-label="비밀번호 변경">🔑</button></div></header>
+    <nav class="finance-tabs" aria-label="부동산 화면">${tabs.map(([k, label]) => `<button type="button" class="${reSection === k ? 'active' : ''}" data-re="section" data-section="${k}">${label}</button>`).join('')}</nav>`;
+  if (reSection === 'market') return head + viewReMarket();
+  if (reSection === 'compare') return head + viewReCompare();
+  return head + viewReItems();
+}
+
+function reItemForm() {
+  const it = reEditId && reEditId !== 'new' ? reItems().find((x) => x.id === reEditId) : null;
+  const v = (k) => esc(it?.[k] ?? '');
+  const sel = (k, opts, def) => opts.map(([val, label]) => `<option value="${esc(val)}" ${(it?.[k] ?? def) === val ? 'selected' : ''}>${esc(label)}</option>`).join('');
+  return `<form class="card finance-form" id="re-item-form" autocomplete="off">
+    <h2>${it ? '매물 수정' : '관심 매물 추가'}</h2>
+    <div class="field"><label for="re-name">단지·건물 이름 *</label><input class="input" id="re-name" name="name" maxlength="80" required value="${v('name')}" placeholder="예: 춘천 아테라더퍼스트"></div>
+    <div class="finance-form-grid">
+      <div class="field"><label for="re-type">유형</label><select class="input" id="re-type" name="houseType">${sel('houseType', Object.entries(RE_TYPES), 'apt')}</select></div>
+      <div class="field"><label for="re-region">지역</label><input class="input" id="re-region" name="region" maxlength="40" value="${v('region')}" placeholder="춘천시 동면"></div>
+      <div class="field"><label for="re-deposit">전세보증금(만원)</label><input class="input" id="re-deposit" name="deposit" type="number" min="0" step="100" value="${v('deposit')}" placeholder="29000"></div>
+      <div class="field"><label for="re-area">전용면적(㎡)</label><input class="input" id="re-area" name="area" type="number" min="0" step="0.01" value="${v('area')}" placeholder="59"></div>
+      <div class="field"><label for="re-dong">동</label><input class="input" id="re-dong" name="dong" maxlength="20" value="${v('dong')}" placeholder="104동"></div>
+      <div class="field"><label for="re-floor">층</label><input class="input" id="re-floor" name="floor" maxlength="30" value="${v('floor')}" placeholder="저층 / 29층"></div>
+      <div class="field"><label for="re-approval">사용승인일</label><input class="input" id="re-approval" name="approvalDate" type="date" value="${v('approvalDate')}"></div>
+      <div class="field"><label for="re-movein">입주 가능일</label><input class="input" id="re-movein" name="moveIn" maxlength="60" value="${v('moveIn')}" placeholder="즉시 입주 가능"></div>
+      <div class="field"><label for="re-source">출처</label><input class="input" id="re-source" name="source" maxlength="40" value="${v('source')}" placeholder="당근부동산, 네이버 등"></div>
+      <div class="field"><label for="re-naver">네이버 확인 상태</label><select class="input" id="re-naver" name="naverStatus">${sel('naverStatus', RE_NAVER.map((s) => [s, s]), '미확인')}</select></div>
+    </div>
+    <div class="field"><label for="re-link">매물 링크</label><input class="input" id="re-link" name="link" type="url" maxlength="500" value="${v('link')}" placeholder="https://"></div>
+    <div class="field"><label for="re-match">실거래 단지명 <small class="muted">(시세 비교가 안 맞을 때만)</small></label><input class="input" id="re-match" name="matchName" maxlength="80" value="${v('matchName')}" placeholder="국토부 자료에 나오는 이름, 예: 아테라더퍼스트"></div>
+    <div class="field"><label for="re-memo">메모</label><textarea class="input" id="re-memo" name="memo" maxlength="1000" rows="3">${v('memo')}</textarea></div>
+    <div class="finance-form-actions">${reEditId ? '<button type="button" class="btn btn-ghost" data-re="edit-cancel">취소</button>' : ''}<button class="btn btn-primary" type="submit">${it ? '수정 저장' : '추가'}</button></div>
+  </form>`;
+}
+
+function viewReItems() {
+  const items = [...reItems()].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const naverCls = (s) => ({ '네이버 확인': 'ok', '가격 다름': 'warn', '매물 없음': 'bad' }[s] || '');
+  const cards = items.map((it) => {
+    const link = reSafeLink(it.link);
+    const meta = [RE_TYPES[it.houseType] || '', it.region, num(it.area) ? `${it.area}㎡` : '', [it.dong, it.floor].filter(Boolean).join(' '), it.moveIn].filter(Boolean).join(' · ');
+    return `<article class="re-item">
+      <div class="re-item-main">
+        <strong>${esc(it.name)}</strong>
+        <span class="muted sm">${esc(meta)}</span>
+        <div class="re-item-tags">${it.source ? `<em>${esc(it.source)}</em>` : ''}${it.approvalDate ? `<em>사용승인 ${esc(fmtDate(it.approvalDate))}</em>` : ''}${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">매물 보기 ↗</a>` : ''}</div>
+        ${it.memo ? `<p class="re-memo">${esc(it.memo)}</p>` : ''}
+      </div>
+      <b class="re-price">${num(it.deposit) ? reMan(it.deposit) : '보증금 미입력'}</b>
+      <select class="input re-naver ${naverCls(it.naverStatus)}" data-re-naver="${esc(it.id)}" aria-label="네이버 확인 상태">${RE_NAVER.map((s) => `<option ${((it.naverStatus || '미확인') === s) ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <div class="fi-actions"><button class="icon-btn sm" data-re="edit" data-id="${esc(it.id)}" aria-label="수정">✎</button><button class="icon-btn sm danger" data-re="delete" data-id="${esc(it.id)}" aria-label="삭제">🗑</button></div>
+    </article>`;
+  }).join('');
+  return `<div class="finance-layout">
+    <section class="finance-overview">
+      <div class="re-toolbar">
+        <label class="btn btn-ghost re-file">📥 CSV 가져오기<input type="file" id="re-csv" accept=".csv,text/csv" hidden></label>
+        <button type="button" class="btn btn-ghost" data-re="export" ${items.length ? '' : 'disabled'}>📤 CSV 내보내기</button>
+        <span class="muted sm">CSV 첫 줄: 단지, 지역, 전세보증금(만원), 전용면적(㎡), 동, 층, 사용승인일, 입주 가능일, 출처, 매물 링크, 네이버 확인 상태</span>
+      </div>
+      ${items.length ? `<div class="re-items">${cards}</div>` : '<div class="finance-empty">아직 관심 매물이 없어요. 오른쪽에서 추가하거나 CSV를 가져오세요.</div>'}
+    </section>
+    ${reItemForm()}
+  </div>`;
+}
+
+function reControls() {
+  const regionOpts = RE_REGIONS.map(([c, n]) => `<option value="${c}" ${rePrefs.lawd === c ? 'selected' : ''}>${n}</option>`).join('');
+  const custom = !RE_REGIONS.some(([c]) => c === rePrefs.lawd);
+  return `<div class="card re-controls">
+    <div class="field"><label for="re-lawd">지역</label><select class="input" id="re-lawd">${regionOpts}<option value="custom" ${custom ? 'selected' : ''}>직접 입력 (법정동 코드 5자리)</option></select></div>
+    ${custom ? `<div class="field"><label for="re-lawd-custom">지역 코드</label><input class="input" id="re-lawd-custom" inputmode="numeric" maxlength="5" value="${esc(rePrefs.lawd)}" placeholder="예: 11680"></div>` : ''}
+    <div class="field"><span class="re-label">유형</span><div class="re-checks">${Object.entries(RE_TYPES).map(([k, label]) => `<label><input type="checkbox" data-re-type="${k}" ${rePrefs.types.includes(k) ? 'checked' : ''}> ${label}</label>`).join('')}</div></div>
+    <div class="field"><label for="re-months">기간</label><select class="input" id="re-months">${[3, 6, 12].map((m) => `<option value="${m}" ${rePrefs.months === m ? 'selected' : ''}>최근 ${m}개월</option>`).join('')}</select></div>
+    <button type="button" class="btn btn-ghost re-refresh" data-re="refresh" title="국토부 자료 새로 받기">↻ 새로고침</button>
+  </div>`;
+}
+
+function reStatusBox() {
+  if (!/^\d{5}$/.test(rePrefs.lawd)) return '<div class="finance-empty">지역 코드 5자리를 넣어 주세요. (예: 서울 강남구 11680)</div>';
+  if (reMarket.key !== reMarketKey()) return '<div class="finance-empty">실거래가를 불러오는 중…</div>';
+  if (reMarket.error === 'no-key') {
+    return `<div class="finance-empty re-notice"><b>국토부 API 인증키가 아직 연결되지 않았어요.</b><br>공공데이터포털에서 받은 키를 Vercel 프로젝트 환경변수 <code>DATA_GO_KR_KEY</code>에 넣고 다시 배포하면 여기에 실거래가가 나와요.</div>`;
+  }
+  if (reMarket.loading) return `<div class="finance-empty">국토부 실거래가를 불러오는 중… <span id="re-progress">${reMarket.done} / ${reMarket.total}</span></div>`;
+  if (!rePrefs.types.length) return '<div class="finance-empty">유형을 하나 이상 골라 주세요.</div>';
+  if (reMarket.failed && !reMarket.rows.length) return `<div class="finance-empty re-notice">실거래가를 불러오지 못했어요. ${esc(reMarket.error || '')}<br><button type="button" class="btn btn-ghost" data-re="refresh">다시 시도</button></div>`;
+  return '';
+}
+
+function viewReMarket() {
+  const status = reStatusBox();
+  if (status) return reControls() + status;
+  const rows = reFilteredRows();
+  const deposits = rows.map((r) => r.deposit);
+  const groups = new Map();
+  rows.forEach((r) => {
+    const k = `${r.type}|${r.name}|${r.dong}|${Math.round(r.area)}`;
+    if (!groups.has(k)) groups.set(k, { type: r.type, name: r.name, dong: r.dong, area: Math.round(r.area), list: [] });
+    groups.get(k).list.push(r);
+  });
+  const table = [...groups.values()].map((g) => {
+    const latest = g.list.reduce((a, b) => (b.date > a.date ? b : a));
+    return { ...g, count: g.list.length, median: reMedian(g.list.map((r) => r.deposit)), min: Math.min(...g.list.map((r) => r.deposit)), max: Math.max(...g.list.map((r) => r.deposit)), latest };
+  }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 150);
+  const recent = [...rows].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 100);
+  const price = (r) => (r.monthly ? `${reMan(r.deposit)} / 월 ${r.monthly}만` : reMan(r.deposit));
+  return `${reControls()}
+    <div class="re-filters">
+      <input type="search" class="input" id="re-q" placeholder="🔍 단지명·동 검색" value="${esc(rePrefs.q)}" autocomplete="off">
+      <select class="input" id="re-area-filter" aria-label="면적">${[['all', '전체 면적'], ['s', '60㎡ 미만'], ['m', '60~85㎡'], ['l', '85㎡ 초과']].map(([k, l]) => `<option value="${k}" ${rePrefs.area === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <label class="re-jeonse"><input type="checkbox" id="re-jeonse" ${rePrefs.jeonseOnly ? 'checked' : ''}> 전세만</label>
+    </div>
+    <div class="finance-insights">
+      <section><span>거래 건수</span><strong>${rows.length.toLocaleString('ko-KR')}건</strong><small>${esc(reRegionName(rePrefs.lawd))} · 최근 ${rePrefs.months}개월</small></section>
+      <section><span>보증금 중간값</span><strong>${rows.length ? reMan(reMedian(deposits)) : '-'}</strong><small>절반이 이보다 낮아요</small></section>
+      <section><span>보증금 평균</span><strong>${rows.length ? reMan(deposits.reduce((a, b) => a + b, 0) / rows.length) : '-'}</strong><small>만원 단위 반올림</small></section>
+      <section><span>단지·면적 묶음</span><strong>${groups.size.toLocaleString('ko-KR')}곳</strong><small>${reMarket.failed ? `${reMarket.failed}건 불러오기 실패` : '국토부 신고 자료 기준'}</small></section>
+    </div>
+    ${rows.length ? `<section class="card re-table-wrap"><h2>단지별 시세 <small class="muted">거래 많은 순 · 행을 누르면 그 단지만 보여요</small></h2>
+      <div class="re-table-scroll"><table class="re-table"><thead><tr><th>단지</th><th>유형</th><th>동</th><th>면적</th><th>건수</th><th>중간값</th><th>범위</th><th>최근 거래</th></tr></thead><tbody>
+      ${table.map((g) => `<tr data-re-q="${esc(g.name)}" tabindex="0"><td><b>${esc(g.name || '(이름 없음)')}</b></td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td>${g.area}㎡</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
+      </tbody></table></div></section>
+      <section class="card re-table-wrap"><h2>최근 거래 <small class="muted">최신 100건</small></h2>
+      <div class="re-table-scroll"><table class="re-table"><thead><tr><th>계약일</th><th>단지</th><th>유형</th><th>동</th><th>면적</th><th>층</th><th>보증금</th><th>구분</th></tr></thead><tbody>
+      ${recent.map((r) => `<tr><td>${esc(fmtDate(r.date))}</td><td>${esc(r.name)}</td><td>${RE_TYPES[r.type]}</td><td>${esc(r.dong)}</td><td>${r.area}㎡</td><td>${esc(r.floor)}</td><td><b>${price(r)}</b>${r.preDeposit && r.contractType === '갱신' ? ` <small class="muted">(종전 ${reMan(r.preDeposit)})</small>` : ''}</td><td>${esc(r.contractType || '-')}</td></tr>`).join('')}
+      </tbody></table></div></section>` : '<div class="finance-empty">조건에 맞는 거래가 없어요.</div>'}`;
+}
+
+/** 관심 매물과 같은 단지·비슷한 면적(±3㎡)의 전세 실거래
+    다가구는 건물 이름이 없어 '지역' 칸에 적은 동 이름 + 면적으로 비교 */
+function reMatches(it) {
+  if (it.houseType === 'sh') {
+    const region = reNorm(it.region);
+    const area = num(it.area);
+    if (!region) return [];
+    return reMarket.rows.filter((r) => r.type === 'sh' && !r.monthly && r.deposit && r.dong && region.includes(reNorm(r.dong.split(' ')[0])) && (!area || Math.abs(r.area - area) <= 3));
+  }
+  const key = reNorm(it.matchName || it.name);
+  if (key.length < 2) return [];
+  const area = num(it.area);
+  return reMarket.rows.filter((r) => !r.monthly && r.deposit
+    && (!it.houseType || r.type === it.houseType)
+    && (!area || Math.abs(r.area - area) <= 3)
+    && (() => { const n = reNorm(r.name); return n.length >= 2 && (n.includes(key) || key.includes(n)); })());
+}
+
+function viewReCompare() {
+  const items = reItems();
+  if (!items.length) return '<div class="finance-empty">관심 매물을 먼저 추가해 주세요.</div>';
+  const status = reStatusBox();
+  if (status) return reControls() + status;
+  const rows = items.map((it) => {
+    const m = reMatches(it);
+    const med = reMedian(m.map((r) => r.deposit));
+    const latest = m.length ? m.reduce((a, b) => (b.date > a.date ? b : a)) : null;
+    const diff = med && num(it.deposit) ? (num(it.deposit) - med) / med * 100 : null;
+    const verdict = diff === null ? '' : diff > 5 ? 'high' : diff < -5 ? 'low' : 'fair';
+    const label = { high: '시세보다 높음', low: '시세보다 낮음', fair: '시세 수준' }[verdict] || (m.length ? '보증금 미입력' : '비교할 거래 없음');
+    return `<article class="re-cmp ${verdict}">
+      <div class="re-item-main"><strong>${esc(it.name)}</strong><span class="muted sm">${esc([RE_TYPES[it.houseType], num(it.area) ? `${it.area}㎡` : '면적 미입력', it.region].filter(Boolean).join(' · '))}</span>
+        ${m.length ? '' : it.houseType === 'sh' ? `<span class="muted sm">같은 동·비슷한 면적의 다가구 전세 거래가 없어요. <b>지역</b> 칸에 '효자동'처럼 동 이름이 들어 있는지 확인해 주세요.</span>` : `<span class="muted sm">국토부 자료에서 이름을 찾지 못했어요. 매물 수정에서 <b>실거래 단지명</b>을 적어 보세요.</span>`}</div>
+      <div class="re-cmp-cell"><span>매물 보증금</span><b>${num(it.deposit) ? reMan(it.deposit) : '-'}</b></div>
+      <div class="re-cmp-cell"><span>실거래 중간값</span><b>${med ? reMan(med) : '-'}</b><small>${m.length}건</small></div>
+      <div class="re-cmp-cell"><span>최근 전세 거래</span><b>${latest ? reMan(latest.deposit) : '-'}</b><small>${latest ? esc(fmtDate(latest.date)) : ''}</small></div>
+      <div class="re-cmp-cell re-verdict"><span>${label}</span><b>${diff === null ? '' : `${diff > 0 ? '+' : ''}${diff.toFixed(1)}%`}</b></div>
+    </article>`;
+  }).join('');
+  return `${reControls()}<p class="muted sm re-cmp-note">${esc(reRegionName(rePrefs.lawd))} · 최근 ${rePrefs.months}개월 전세 실거래 중 같은 단지(다가구는 같은 동), 면적 ±3㎡인 거래와 비교해요. ±5% 안이면 시세 수준으로 봐요.</p><div class="re-cmps">${rows}</div>`;
+}
+
+function afterRealestateRender() {
+  if (!reUnlocked) { setTimeout(() => ($('#rl-pw') || $('#rl-new'))?.focus(), 0); return; }
+  if (reNeedsMarket() && /^\d{5}$/.test(rePrefs.lawd) && reMarket.key !== reMarketKey()) loadReMarket();
+}
+
+/* ───────── 매물 저장 ───────── */
+async function saveReItems(list, msg) {
+  const settings = { ...state.settings, realestateItems: list };
+  state.settings = settings;
+  try {
+    await store.saveSettings(settings);
+    if (msg) toast(msg);
+  } catch (err) { handleError(err); }
+}
+function reItemFromForm(fd) {
+  const t = (k, max) => String(fd[k] ?? '').trim().slice(0, max);
+  return {
+    name: t('name', 80), houseType: RE_TYPES[fd.houseType] ? fd.houseType : 'apt', region: t('region', 40),
+    deposit: Math.max(0, Number(fd.deposit) || 0), area: Math.max(0, Number(fd.area) || 0), dong: t('dong', 20), floor: t('floor', 30),
+    approvalDate: /^\d{4}-\d{2}-\d{2}$/.test(fd.approvalDate || '') ? fd.approvalDate : '', moveIn: t('moveIn', 60), source: t('source', 40),
+    link: reSafeLink(t('link', 500)), naverStatus: RE_NAVER.includes(fd.naverStatus) ? fd.naverStatus : '미확인', matchName: t('matchName', 80), memo: t('memo', 1000),
+  };
+}
+async function submitReItem(form) {
+  const data = reItemFromForm(Object.fromEntries(new FormData(form)));
+  if (!data.name) { toast('단지·건물 이름을 입력해 주세요.', 'error'); return; }
+  const list = reItems();
+  const editing = reEditId && reEditId !== 'new' ? list.find((x) => x.id === reEditId) : null;
+  const next = editing
+    ? list.map((x) => (x.id === editing.id ? { ...x, ...data, updatedAt: new Date().toISOString() } : x))
+    : [...list, { id: `re_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, ...data, createdAt: new Date().toISOString() }];
+  reEditId = null;
+  await saveReItems(next, editing ? '매물을 수정했어요.' : '관심 매물을 추가했어요.');
+  render();
+}
+
+/* ───────── CSV ───────── */
+function parseCsvText(text) {
+  const rows = [];
+  let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i += 1; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x.trim()));
+}
+async function importReCsv(file) {
+  const buf = await file.arrayBuffer();
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('euc-kr').decode(buf); }
+  const rows = parseCsvText(text.replace(/^﻿/, ''));
+  if (rows.length < 2) { toast('CSV에 매물 행이 없어요.', 'error'); return; }
+  const hk = (s) => String(s).replace(/\s|\(.*?\)/g, '');
+  const header = rows[0].map(hk);
+  const idx = Object.fromEntries(RE_CSV_COLS.map(([k, label]) => [k, header.indexOf(hk(label))]));
+  if (idx.name < 0) { toast('첫 줄에 "단지" 칸이 있어야 해요.', 'error'); return; }
+  const typeOf = (label, name) => (Object.entries(RE_TYPES).find(([, l]) => l === String(label).trim()) || [])[0]
+    || (/오피스텔/.test(name) ? 'offi' : /원룸|다가구/.test(`${label} ${name}`) ? 'sh' : /빌라|연립|다세대/.test(name) ? 'rh' : 'apt');
+  const list = [...reItems()];
+  let added = 0, updated = 0;
+  rows.slice(1).forEach((r) => {
+    const fd = Object.fromEntries(RE_CSV_COLS.map(([k]) => [k, idx[k] >= 0 ? r[idx[k]] ?? '' : '']));
+    fd.deposit = String(fd.deposit).replace(/[^\d.]/g, '');
+    fd.area = String(fd.area).replace(/[^\d.]/g, '');
+    fd.houseType = typeOf(fd.houseType, fd.name);
+    const data = reItemFromForm(fd);
+    if (!data.name) return;
+    const same = list.findIndex((x) => (data.link && x.link === data.link) || (x.name === data.name && num(x.deposit) === data.deposit && (x.dong || '') === data.dong && (x.floor || '') === data.floor));
+    if (same >= 0) { list[same] = { ...list[same], ...data, updatedAt: new Date().toISOString() }; updated += 1; }
+    else { list.push({ id: `re_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, ...data, createdAt: new Date().toISOString() }); added += 1; }
+  });
+  await saveReItems(list, `CSV에서 ${added}건 추가${updated ? `, ${updated}건 갱신` : ''}했어요.`);
+  render();
+}
+function exportReCsv() {
+  const rows = [RE_CSV_COLS.map(([, l]) => l), ...reItems().map((it) => RE_CSV_COLS.map(([k]) => (k === 'houseType' ? RE_TYPES[it.houseType] || '' : it[k] ?? '')))];
+  download(`부동산 관심 매물 ${todayStr()}.csv`, toCSV(rows), 'text/csv;charset=utf-8');
+}
+
+function bindRealestateEvents() {
+  document.addEventListener('submit', (e) => {
+    const id = e.target.id;
+    if (id === 're-lock-form' || id === 're-lock-setup') { e.preventDefault(); submitRealestateLock(e.target); }
+    else if (id === 're-item-form') { e.preventDefault(); submitReItem(e.target); }
+  });
+  window.addEventListener('hashchange', () => {
+    if (!location.hash.startsWith('#/realestate')) { reUnlocked = false; reLockMode = 'unlock'; reEditId = null; }
+  });
+  document.addEventListener('click', async (e) => {
+    const tr = e.target.closest?.('[data-re-q]');
+    if (tr && state.route.view === 'realestate') { rePrefs.q = tr.dataset.reQ; saveRePrefs(); render(); return; }
+    const btn = e.target.closest?.('[data-re]');
+    if (!btn) return;
+    const act = btn.dataset.re;
+    if (act === 'section') { reSection = btn.dataset.section; render(); }
+    else if (act === 'lock-now' || act === 'lock-change') { reUnlocked = false; reLockMode = act === 'lock-change' ? 'change' : 'unlock'; render(); }
+    else if (act === 'lock-cancel') { reUnlocked = true; reLockMode = 'unlock'; render(); }
+    else if (act === 'lock-forgot') forgotRealestateLock();
+    else if (act === 'edit') { reEditId = btn.dataset.id; render(); $('#re-name')?.focus(); }
+    else if (act === 'edit-cancel') { reEditId = null; render(); }
+    else if (act === 'export') exportReCsv();
+    else if (act === 'refresh') loadReMarket(true);
+    else if (act === 'delete') {
+      const it = reItems().find((x) => x.id === btn.dataset.id);
+      if (!it || !(await confirmDialog('이 매물을 삭제할까요?', `${it.name} 매물이 목록에서 지워집니다.`))) return;
+      if (reEditId === it.id) reEditId = null;
+      await saveReItems(reItems().filter((x) => x.id !== it.id), '삭제했어요.');
+      render();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    const tr = e.target.closest?.('[data-re-q]');
+    if (tr && e.key === 'Enter') tr.click();
+  });
+  document.addEventListener('change', async (e) => {
+    const el = e.target;
+    if (el.dataset?.reNaver) {
+      await saveReItems(reItems().map((x) => (x.id === el.dataset.reNaver ? { ...x, naverStatus: el.value } : x)));
+      render();
+    } else if (el.id === 're-csv' && el.files?.[0]) {
+      const f = el.files[0];
+      el.value = '';
+      importReCsv(f).catch(handleError);
+    } else if (el.id === 're-lawd') {
+      if (el.value !== 'custom') { rePrefs.lawd = el.value; saveRePrefs(); }
+      else rePrefs.lawd = '';
+      render();
+    } else if (el.id === 're-lawd-custom') {
+      if (/^\d{5}$/.test(el.value.trim())) { rePrefs.lawd = el.value.trim(); saveRePrefs(); render(); }
+      else toast('법정동 코드 앞 5자리 숫자를 넣어 주세요.', 'error');
+    } else if (el.dataset?.reType) {
+      const t = el.dataset.reType;
+      rePrefs.types = el.checked ? [...new Set([...rePrefs.types, t])] : rePrefs.types.filter((x) => x !== t);
+      rePrefs.types = Object.keys(RE_TYPES).filter((k) => rePrefs.types.includes(k));
+      saveRePrefs(); render();
+    } else if (el.id === 're-months') { rePrefs.months = Number(el.value) || 6; saveRePrefs(); render(); }
+    else if (el.id === 're-area-filter') { rePrefs.area = el.value; saveRePrefs(); render(); }
+    else if (el.id === 're-jeonse') { rePrefs.jeonseOnly = el.checked; saveRePrefs(); render(); }
+  });
+  let qTimer = null;
+  document.addEventListener('input', (e) => {
+    if (e.target.id !== 're-q') return;
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => {
+      rePrefs.q = e.target.value;
+      saveRePrefs();
+      const pos = e.target.selectionStart;
+      render();
+      const q = $('#re-q');
+      if (q) { q.focus(); q.setSelectionRange(pos, pos); }
+    }, 250);
+  });
+}
+
 /* ───────────────────────── 사이드바 메뉴 순서 바꾸기 (드래그) ─────────────────────────
    묶음(개요·이력 카테고리·도구) 안에서만 이동. 순서는 settings.navOrder = { main: [...], cats: [...], tools: [...] }.
    마우스: 누른 채 끌기 / 터치: 길게 누른 뒤 끌기 */
@@ -1098,6 +1640,7 @@ function render() {
     challenges: viewChallenges,
     category: () => viewCategory(cat),
     finance: viewFinance,
+    realestate: viewRealestate,
     resume: viewResume,
     settings: viewSettings,
     apps: viewApps,
@@ -1107,6 +1650,7 @@ function render() {
   if (view === 'today') maybeLoadCalendar();
   if (view === 'thinking') afterThinkingRender();
   if (view === 'news') loadNews();
+  if (view === 'realestate') afterRealestateRender();
   if (view === 'finance' && !financeUnlocked) setTimeout(() => (document.getElementById("fl-pw") || document.getElementById("fl-new"))?.focus(), 0);
 }
 
@@ -3813,6 +4357,7 @@ function resetFilters() {
 function bindEvents() {
   bindTodayEvents();
   bindThinkingEvents();
+  bindRealestateEvents();
   bindNavSort();
   window.addEventListener('hashchange', () => {
     state.route = parseHash();
