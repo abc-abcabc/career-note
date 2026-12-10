@@ -990,7 +990,7 @@ async function editReLink(key, name) {
 
 const RE_PREFS_KEY = 'careernote-re-prefs';
 const rePrefs = (() => {
-  const base = { lawd: '51110', types: ['apt', 'offi', 'rh', 'sh'], months: 6, jeonseOnly: true, q: '', depMin: '', depMax: '', areaMin: '', areaMax: '', yearMin: '', dongs: [], sort: 'count', areaUnit: 'm2' };
+  const base = { lawd: '51110', types: ['apt', 'offi', 'rh', 'sh'], months: 6, jeonseOnly: true, q: '', depMin: '', depMax: '', areaMin: '', areaMax: '', yearMin: '', dongs: [], sort: 'count', areaUnit: 'm2', calc: {} };
   try { return { ...base, ...JSON.parse(localStorage.getItem(RE_PREFS_KEY) || '{}') }; } catch { return base; }
 })();
 const saveRePrefs = () => { try { localStorage.setItem(RE_PREFS_KEY, JSON.stringify(rePrefs)); } catch { /* 무시 */ } };
@@ -1190,6 +1190,61 @@ function reFilteredRows() {
     && (!dongs.length || dongs.includes(reDongOf(r)))
     && (!q || reNorm(r.name).includes(q) || reNorm(r.dong).includes(q)));
 }
+/* ───────── 전세 비용 추정 ─────────
+   금액은 만원 단위. 전세금을 비워 두면 지금 검색 결과의 보증금 중간값을 씀. */
+const RE_CALC_DEFAULT = { deposit: '', loan: '', loanPct: '80', rate: '4.0', saveRate: '3.0', years: '2', insRate: '0.13', fee: true };
+const reCalc = () => ({ ...RE_CALC_DEFAULT, ...(rePrefs.calc || {}) });
+/** 주택 임대차 중개보수 법정 상한(2021.10 개정 요율), 만원 */
+function reBrokerFee(dep) {
+  const won = dep * 10000;
+  const [rate, cap] = won < 5e7 ? [0.005, 200000] : won < 1e8 ? [0.004, 300000] : won < 6e8 ? [0.003, Infinity] : won < 12e8 ? [0.004, Infinity] : won < 15e8 ? [0.005, Infinity] : [0.006, Infinity];
+  return Math.min(won * rate, cap) / 10000;
+}
+function reCalcPanel(medianDep) {
+  const c = reCalc();
+  const n = (v) => Math.max(0, Number(v) || 0);
+  const dep = c.deposit !== '' ? n(c.deposit) : Math.round(medianDep || 0);
+  const loan = Math.min(dep, c.loan !== '' ? n(c.loan) : Math.round(dep * n(c.loanPct) / 100));
+  const own = dep - loan;
+  const years = Math.max(0.5, n(c.years) || 2), months = years * 12;
+  const loanInt = loan * n(c.rate) / 100; // 연, 만원
+  const opp = own * n(c.saveRate) / 100;
+  const ins = dep * n(c.insRate) / 100;
+  const fee = c.fee ? reBrokerFee(dep) : 0;
+  const monthly = (loanInt + opp + ins) / 12 + fee / months;
+  const total = (loanInt + opp + ins) * years + fee;
+  const cash = (loanInt + ins) / 12 + fee / months; // 실제로 나가는 돈(기회비용 제외)
+  const v = (k) => esc(c[k] ?? '');
+  const w = (man) => won(man * 10000);
+  const row = (label, man, note) => `<div class="re-calc-row"><span>${label}${note ? ` <small class="muted">${note}</small>` : ''}</span><b>${w(man)}</b></div>`;
+  return `<section class="card re-calc">
+    <div class="re-calc-head"><h2>💸 전세 비용 추정</h2><small class="muted">${c.deposit === '' ? `전세금을 비워 두면 지금 검색 결과 중간값(${medianDep ? reMan(medianDep) : '-'})으로 계산해요` : '직접 넣은 전세금으로 계산해요'}</small></div>
+    <div class="re-calc-body">
+      <div class="re-calc-inputs">
+        <div class="field"><label for="rc-deposit">전세금 (만원)</label><input class="input" id="rc-deposit" data-re-calc="deposit" type="number" min="0" step="500" placeholder="${medianDep ? Math.round(medianDep) : '예: 15000'}" value="${v('deposit')}"><small class="muted">${dep ? reMan(dep) : ''}</small></div>
+        <div class="field"><label for="rc-loan">대출금 (만원)</label><input class="input" id="rc-loan" data-re-calc="loan" type="number" min="0" step="500" placeholder="비우면 전세금의 ${v('loanPct')}%" value="${v('loan')}">
+          <div class="re-presets">${['0', '50', '70', '80', '90'].map((p) => `<button type="button" class="${c.loan === '' && c.loanPct === p ? 'on' : ''}" data-re="calc-pct" data-pct="${p}">${p}%</button>`).join('')}</div></div>
+        <div class="field"><label for="rc-rate">대출 금리 (연 %)</label><input class="input" id="rc-rate" data-re-calc="rate" type="number" min="0" max="30" step="0.1" value="${v('rate')}"></div>
+        <div class="field"><label for="rc-years">거주 기간 (년)</label><select class="input" id="rc-years" data-re-calc="years">${['1', '2', '3', '4'].map((y) => `<option value="${y}" ${String(c.years) === y ? 'selected' : ''}>${y}년</option>`).join('')}</select></div>
+        <div class="field"><label for="rc-save">내 돈 예금 금리 (연 %)</label><input class="input" id="rc-save" data-re-calc="saveRate" type="number" min="0" max="20" step="0.1" value="${v('saveRate')}"><small class="muted">자기자금을 예금에 뒀다면 받았을 이자(기회비용)</small></div>
+        <div class="field"><label for="rc-ins">보증보험료 (연 %)</label><input class="input" id="rc-ins" data-re-calc="insRate" type="number" min="0" max="2" step="0.01" value="${v('insRate')}"><small class="muted">전세보증금 반환보증 · 안 들면 0</small></div>
+        <label class="re-jeonse re-calc-fee"><input type="checkbox" data-re-calc="fee" ${c.fee ? 'checked' : ''}> 중개수수료 포함 <small class="muted">(법정 상한 ${dep ? w(reBrokerFee(dep)) : '-'})</small></label>
+      </div>
+      <div class="re-calc-result">
+        <div class="re-calc-big"><span>한 달 주거비 (기회비용 포함)</span><strong>${w(monthly)}</strong><small>실제로 나가는 돈은 월 ${w(cash)}</small></div>
+        <div class="re-calc-big alt"><span>${years}년 총비용</span><strong>${w(total)}</strong><small>자기자금 ${reMan(own)} · 대출 ${reMan(loan)}</small></div>
+        <div class="re-calc-rows">
+          ${row('대출 이자', loanInt / 12, `월 · 연 ${w(loanInt)}`)}
+          ${row('자기자금 기회비용', opp / 12, '월')}
+          ${row('보증보험료', ins / 12, '월')}
+          ${row('중개수수료', fee, '1회')}
+        </div>
+      </div>
+    </div>
+    <p class="muted sm re-calc-note">대략적인 추정이에요. 실제 대출 금리·한도와 보증보험료는 은행과 HUG·HF 심사에 따라 달라요.</p>
+  </section>`;
+}
+
 const reFilterCount = () => ['q', 'depMin', 'depMax', 'areaMin', 'areaMax', 'yearMin'].filter((k) => String(rePrefs[k] ?? '').trim()).length + (rePrefs.dongs?.length ? 1 : 0);
 
 function reFilterPanel() {
@@ -1363,6 +1418,7 @@ function viewReMarket() {
       <section><span>보증금 평균</span><strong>${rows.length ? reMan(deposits.reduce((a, b) => a + b, 0) / rows.length) : '-'}</strong><small>만원 단위 반올림</small></section>
       <section><span>단지·면적 묶음</span><strong>${groups.size.toLocaleString('ko-KR')}곳</strong><small>${reMarket.failed ? `${reMarket.failed}건 불러오기 실패` : '국토부 신고 자료 기준'}</small></section>
     </div>
+    ${reCalcPanel(rows.length ? reMedian(rows.filter((r) => !r.monthly).map((r) => r.deposit)) || reMedian(deposits) : 0)}
     ${rows.length ? `<section class="card re-table-wrap"><h2>단지별 시세 <small class="muted">${sortLabel} · ${table.length > 150 ? '150곳만 표시 · ' : ''}단지 이름: 지도 열기 · ✎: 링크 직접 적기 · 나머지 칸: 그 단지만 보기</small></h2>
       <div class="re-table-scroll"><table class="re-table"><thead><tr><th>단지</th><th>유형</th><th>동</th><th title="공급면적은 아파트만 전용 × 1.33으로 추정한 값이에요">공급(추정) / 전용</th><th>건축</th><th>건수</th><th>중간값</th><th>범위</th><th>최근 거래</th></tr></thead><tbody>
       ${shownTable.map((g) => `<tr data-re-q="${esc(g.type === 'sh' ? reDongOf(g) : g.name)}" tabindex="0"><td>${reNameCell(g)}</td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td class="re-area">${reArea(g.area, g.type)}</td><td>${esc(g.latest.buildYear || '-')}</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
@@ -1525,6 +1581,7 @@ function bindRealestateEvents() {
     else if (act === 'edit-cancel') { reEditId = null; render(); }
     else if (act === 'export') exportReCsv();
     else if (act === 'refresh') loadReMarket(true);
+    else if (act === 'calc-pct') { rePrefs.calc = { ...reCalc(), loan: '', loanPct: btn.dataset.pct }; saveRePrefs(); render(); }
     else if (act === 'link-edit') editReLink(btn.dataset.key, btn.dataset.name);
     else if (act === 'dep-preset') {
       const p = RE_DEP_PRESETS[Number(btn.dataset.i)];
@@ -1582,7 +1639,11 @@ function bindRealestateEvents() {
       saveRePrefs(); render();
     } else if (el.id === 're-months') { rePrefs.months = Number(el.value) || 6; saveRePrefs(); render(); }
     else if (el.id === 're-sort') { rePrefs.sort = el.value; saveRePrefs(); render(); }
-    else if (el.dataset?.reArea) {
+    else if (el.dataset?.reCalc) {
+      const k = el.dataset.reCalc;
+      rePrefs.calc = { ...reCalc(), [k]: el.type === 'checkbox' ? el.checked : (el.value === '' ? '' : String(Math.max(0, Number(el.value) || 0))) };
+      saveRePrefs(); render();
+    } else if (el.dataset?.reArea) {
       const x = el.value === '' ? '' : Math.max(0, Number(el.value) || 0);
       rePrefs[el.dataset.reArea] = x === '' ? '' : String(rePrefs.areaUnit === 'py' ? reM2(x) : x);
       saveRePrefs(); render();
