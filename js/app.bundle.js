@@ -1989,7 +1989,7 @@ function reFilteredRows() {
 }
 /* ───────── 전세 비용 추정 ─────────
    금액은 만원 단위. 전세금을 비워 두면 지금 검색 결과의 보증금 중간값을 씀. */
-const RE_CALC_DEFAULT = { deposit: '', loan: '', rate: '4.0', saveRate: '3.0', years: '2', insRate: '0.13', fee: true };
+const RE_CALC_DEFAULT = { deposit: '', loan: '', rate: '4.0', saveRate: '3.0', years: '2', insRate: '0.13', fee: true, opp: true };
 const reCalc = () => ({ ...RE_CALC_DEFAULT, ...(rePrefs.calc || {}) });
 /** 주택 임대차 중개보수 법정 상한(2021.10 개정 요율), 만원 */
 function reBrokerFee(dep) {
@@ -2007,7 +2007,7 @@ function reCalcPanel(medianDep) {
   const own = dep - loan;
   const years = Math.max(0.5, n(c.years) || 2), months = years * 12;
   const loanInt = loan * n(c.rate) / 100; // 연, 만원
-  const opp = own * n(c.saveRate) / 100;
+  const opp = c.opp ? own * n(c.saveRate) / 100 : 0;
   const ins = dep * n(c.insRate) / 100;
   const fee = c.fee ? reBrokerFee(dep) : 0;
   const monthly = (loanInt + opp + ins) / 12 + fee / months;
@@ -2017,23 +2017,24 @@ function reCalcPanel(medianDep) {
   const w = (man) => won(man * 10000);
   const row = (label, man, note) => `<div class="re-calc-row"><span>${label}${note ? ` <small class="muted">${note}</small>` : ''}</span><b>${w(man)}</b></div>`;
   return `<section class="card re-calc">
-    <div class="re-calc-head"><h2>💸 전세 비용 추정</h2><small class="muted">${c.deposit === '' ? `전세금을 비워 두면 지금 검색 결과 중간값(${medianDep ? reMan(medianDep) : '-'})으로 계산해요` : '직접 넣은 전세금으로 계산해요'}</small></div>
+    <div class="re-calc-head"><h2>💸 전세 비용 추정</h2><small class="muted">${c.deposit === '' ? `전세금은 지금 검색 결과 중간값(${medianDep ? reMan(medianDep) : '-'})이에요 · 직접 고쳐도 되고, 지우면 다시 중간값` : '직접 넣은 전세금으로 계산해요 · 칸을 지우면 검색 결과 중간값으로 돌아가요'}</small></div>
     <div class="re-calc-body">
       <div class="re-calc-inputs">
-        <div class="field"><label for="rc-deposit">전세금</label><input class="input" id="rc-deposit" data-re-calc="deposit" data-re-money type="text" inputmode="text" placeholder="${medianDep ? reMan(medianDep) : '예: 1억 5000만'}" value="${esc(reManInput(c.deposit))}"></div>
-        <div class="field"><label for="rc-loan">대출금</label><input class="input" id="rc-loan" data-re-calc="loan" data-re-money type="text" inputmode="text" placeholder="1억 2000만 또는 80%" value="${esc(loanPct !== null ? reMan(loan) : reManInput(c.loan))}"><small class="muted">${loanPct !== null ? `전세금의 ${loanPct}%로 자동 계산` : dep && loan ? `전세금의 ${Math.round(loan / dep * 100)}%` : '금액이나 비율(%)을 넣어요 · 비우면 대출 없음'}</small></div>
+        <div class="field"><label for="rc-deposit">전세금</label><input class="input" id="rc-deposit" data-re-calc="deposit" data-re-money type="text" inputmode="text" placeholder="예: 1억 5000만" value="${esc(c.deposit !== '' ? reManInput(c.deposit) : medianDep ? reMan(medianDep) : '')}"></div>
+        <div class="field"><label for="rc-loan">대출금</label><input class="input" id="rc-loan" data-re-calc="loan" data-re-money type="text" inputmode="text" placeholder="예: 1억 또는 80%" value="${esc(loanPct !== null ? reMan(loan) : reManInput(c.loan))}"><small class="muted">${loanPct !== null ? `전세금의 ${loanPct}%로 자동 계산` : dep && loan ? `전세금의 ${Math.round(loan / dep * 100)}%` : '금액이나 비율(%)을 넣어요 · 비우면 대출 없음'}</small></div>
         <div class="field"><label for="rc-rate">대출 금리 (연 %)</label><input class="input" id="rc-rate" data-re-calc="rate" type="number" min="0" max="30" step="0.1" value="${v('rate')}"></div>
         <div class="field"><label for="rc-years">거주 기간 (년)</label><select class="input" id="rc-years" data-re-calc="years">${['1', '2', '3', '4'].map((y) => `<option value="${y}" ${String(c.years) === y ? 'selected' : ''}>${y}년</option>`).join('')}</select></div>
-        <div class="field"><label for="rc-save">내 돈 예금 금리 (연 %)</label><input class="input" id="rc-save" data-re-calc="saveRate" type="number" min="0" max="20" step="0.1" value="${v('saveRate')}"><small class="muted">자기자금을 예금에 뒀다면 받았을 이자(기회비용)</small></div>
+        <div class="field"><label for="rc-save">내 돈 예금 금리 (연 %)</label><input class="input" id="rc-save" data-re-calc="saveRate" type="number" min="0" max="20" step="0.1" value="${v('saveRate')}" ${c.opp ? '' : 'disabled'}><small class="muted">자기자금을 예금에 뒀다면 받았을 이자(기회비용)</small></div>
         <div class="field"><label for="rc-ins">보증보험료 (연 %)</label><input class="input" id="rc-ins" data-re-calc="insRate" type="number" min="0" max="2" step="0.01" value="${v('insRate')}"><small class="muted">전세보증금 반환보증 · 안 들면 0</small></div>
         <label class="re-jeonse re-calc-fee"><input type="checkbox" data-re-calc="fee" ${c.fee ? 'checked' : ''}> 중개수수료 포함 <small class="muted">(법정 상한 ${dep ? w(reBrokerFee(dep)) : '-'})</small></label>
+        <label class="re-jeonse re-calc-fee"><input type="checkbox" data-re-calc="opp" ${c.opp ? 'checked' : ''}> 자기자금 기회비용 포함 <small class="muted">(내 돈을 예금에 뒀다면 받았을 이자)</small></label>
       </div>
       <div class="re-calc-result">
-        <div class="re-calc-big"><span>한 달 주거비 (기회비용 포함)</span><strong>${w(monthly)}</strong><small>실제로 나가는 돈은 월 ${w(cash)}</small></div>
+        <div class="re-calc-big"><span>한 달 주거비${c.opp ? ' (기회비용 포함)' : ''}</span><strong>${w(monthly)}</strong><small>${c.opp ? `실제로 나가는 돈은 월 ${w(cash)}` : '기회비용 빼고 실제로 나가는 돈'}</small></div>
         <div class="re-calc-big alt"><span>${years}년 총비용</span><strong>${w(total)}</strong><small>자기자금 ${reMan(own)} · 대출 ${reMan(loan)}</small></div>
         <div class="re-calc-rows">
           ${row('대출 이자', loanInt / 12, `월 · 연 ${w(loanInt)}`)}
-          ${row('자기자금 기회비용', opp / 12, '월')}
+          ${c.opp ? row('자기자금 기회비용', opp / 12, '월') : ''}
           ${row('보증보험료', ins / 12, '월')}
           ${row('중개수수료', fee, '1회')}
         </div>
