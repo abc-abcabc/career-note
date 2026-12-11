@@ -2000,48 +2000,170 @@ function reCalcPanel(medianDep) {
 
 const reFilterCount = () => ['q', 'depMin', 'depMax', 'areaMin', 'areaMax', 'yearMin'].filter((k) => String(rePrefs[k] ?? '').trim()).length + (rePrefs.dongs?.length ? 1 : 0);
 
-function reFilterPanel() {
-  const v = (k) => esc(rePrefs[k] ?? '');
-  const dongCounts = new Map();
-  reMarket.rows.forEach((r) => { const d = reDongOf(r); if (d) dongCounts.set(d, (dongCounts.get(d) || 0) + 1); });
-  const dongs = [...dongCounts.entries()].sort((a, b) => a[0].localeCompare(b[0], 'ko'));
-  const sel = rePrefs.dongs || [];
-  const presetOn = ([, mn, mx]) => String(rePrefs.areaMin) === String(mn) && String(rePrefs.areaMax) === String(mx);
-  const n = reFilterCount();
-  const unit = rePrefs.areaUnit === 'py' ? 'py' : 'm2';
-  const depOpts = (k, none) => {
-    const cur = reNumOr(rePrefs[k]);
-    const steps = cur !== null && !RE_DEP_STEPS.includes(cur) ? [...RE_DEP_STEPS, cur].sort((a, b) => a - b) : RE_DEP_STEPS;
-    return `<option value="">${none}</option>${steps.map((x) => `<option value="${x}" ${cur === x ? 'selected' : ''}>${reMan(x)}</option>`).join('')}`;
-  };
-  const presetDepOn = ([, mn, mx]) => String(rePrefs.depMin) === String(mn) && String(rePrefs.depMax) === String(mx);
-  const areaVal = (k) => { const x = reNumOr(rePrefs[k]); return x === null ? '' : unit === 'py' ? rePy(x) : Math.round(x * 100) / 100; };
-  const areaHint = () => {
-    const a = reNumOr(rePrefs.areaMin), b = reNumOr(rePrefs.areaMax);
-    if (a === null && b === null) return '1평 = 3.3058㎡ · 단위를 바꿔도 조건은 그대로예요';
-    const f = (x) => (x === null ? '' : unit === 'py' ? `${Math.round(x * 10) / 10}㎡` : `${rePy(x)}평`);
-    return `= ${f(a) || '0'} ~ ${f(b) || '제한 없음'}`;
-  };
-  return `<section class="card re-search">
-    <div class="re-search-grid">
-      <div class="field re-f-q"><label for="re-q">단지명·동</label><input type="search" class="input" id="re-q" placeholder="🔍 예: 퇴계동, 두산위브" value="${v('q')}" autocomplete="off"></div>
-      <div class="field"><label for="re-dep-min">보증금</label><div class="re-range"><select class="input" id="re-dep-min" data-re-num="depMin">${depOpts('depMin', '최소 없음')}</select><span>~</span><select class="input" id="re-dep-max" data-re-num="depMax">${depOpts('depMax', '최대 없음')}</select></div>
-        <div class="re-presets">${RE_DEP_PRESETS.map((p, i) => `<button type="button" class="${presetDepOn(p) ? 'on' : ''}" data-re="dep-preset" data-i="${i}">${p[0]}</button>`).join('')}</div></div>
-      <div class="field"><div class="re-label-row"><label for="re-area-min">전용면적</label><div class="re-unit-toggle" role="group" aria-label="면적 단위">${[['m2', '㎡'], ['py', '평']].map(([k, l]) => `<button type="button" class="${unit === k ? 'on' : ''}" data-re="area-unit" data-unit="${k}">${l}</button>`).join('')}</div></div>
-        <div class="re-range"><input class="input" id="re-area-min" data-re-area="areaMin" type="number" min="0" step="${unit === 'py' ? '0.5' : '1'}" placeholder="최소" value="${areaVal('areaMin')}"><span>~</span><input class="input" id="re-area-max" data-re-area="areaMax" type="number" min="0" step="${unit === 'py' ? '0.5' : '1'}" placeholder="최대" value="${areaVal('areaMax')}"><span class="re-unit">${unit === 'py' ? '평' : '㎡'}</span></div>
-        <small class="muted">${areaHint()}</small>
-        <div class="re-presets">${RE_AREA_PRESETS.map((p, i) => `<button type="button" class="${presetOn(p) ? 'on' : ''}" data-re="area-preset" data-i="${i}">${p[0]}<small>${unit === 'py' ? `${p[1] ? rePy(p[1]) : 0}~${p[2] ? rePy(p[2]) : ''}평` : `${p[1] || 0}~${p[2] || ''}㎡`}</small></button>`).join('')}</div></div>
-      <div class="field"><label for="re-year-min">건축년도</label><div class="re-range"><input class="input" id="re-year-min" data-re-num="yearMin" type="number" min="1950" max="2100" step="1" placeholder="예: 2010" value="${v('yearMin')}"><span class="re-unit">년 이후</span></div></div>
-      <div class="field"><label for="re-sort">정렬</label><select class="input" id="re-sort">${RE_SORTS.map(([k, l]) => `<option value="${k}" ${rePrefs.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <label class="re-jeonse"><input type="checkbox" id="re-jeonse" ${rePrefs.jeonseOnly ? 'checked' : ''}> 전세만 (월세 빼기)</label></div>
+/* ───────── 검색 조건 바: 조건마다 칩 하나, 누르면 아래로 패널이 펼쳐짐 ─────────
+   조건 값(rePrefs)의 형식은 예전과 같아서 필터 로직·저장된 설정은 그대로 씀. */
+let rePop = null; // 펼쳐진 패널: 'region' | 'deal' | 'type' | 'dep' | 'area' | 'year' | 'dong' | 'months' | 'sort'
+/** 슬라이더 눈금(만원). 첫 칸 = 최소(제한 없음), 마지막 칸 = 최대(제한 없음) */
+const RE_DEP_SL = [0, ...Array.from({ length: 40 }, (_, i) => (i + 1) * 1000), 45000, 50000, 60000, 70000, 100000, -1];
+const RE_DEP_TICKS = [[0, '최소'], [10000, '1억'], [20000, '2억'], [30000, '3억'], [50000, '5억'], [-1, '최대']];
+/** 면적 슬라이더 눈금(㎡, 전용) */
+const RE_AREA_SL = [0, 20, 30, 40, 50, 60, 70, 85, 100, 115, 135, 165, 200, -1];
+const RE_AREA_TICKS = [[0, '최소'], [40, ''], [85, ''], [135, ''], [-1, '최대']];
+const RE_AGES = [['', '전체'], [1, '1년 이내'], [5, '5년 이내'], [10, '10년 이내'], [15, '15년 이내'], [20, '20년 이내'], [25, '25년 이내'], [30, '30년 이내']];
+const reThisYear = () => new Date().getFullYear();
+/** 저장된 값 → 슬라이더 칸 번호 (눈금에 없는 값이면 가장 가까운 칸) */
+function reSlIdx(steps, val, isMax) {
+  const v = reNumOr(val);
+  if (v === null) return isMax ? steps.length - 1 : 0;
+  let best = 1, diff = Infinity;
+  steps.forEach((s, i) => { if (i === 0 || i === steps.length - 1) return; const d = Math.abs(s - v); if (d < diff) { diff = d; best = i; } });
+  return best;
+}
+const reSlVal = (steps, i) => (i <= 0 || i >= steps.length - 1 ? '' : String(steps[i]));
+const reAreaTxt = (m2) => (rePrefs.areaUnit === 'py' ? `${rePy(m2)}평` : `${Math.round(m2)}㎡`);
+function reRangeTxt(min, max, fmt) {
+  const a = reNumOr(min), b = reNumOr(max);
+  if (a === null && b === null) return '';
+  if (a === null) return `~${fmt(b)}`;
+  if (b === null) return `${fmt(a)}~`;
+  return `${fmt(a)}~${fmt(b)}`;
+}
+const reDepTxt = () => reRangeTxt(rePrefs.depMin, rePrefs.depMax, reMan);
+const reAreaRangeTxt = () => reRangeTxt(rePrefs.areaMin, rePrefs.areaMax, reAreaTxt);
+const reAgeOf = () => { const y = reNumOr(rePrefs.yearMin); return y === null ? null : reThisYear() - y; };
+const reYearTxt = () => {
+  const y = reNumOr(rePrefs.yearMin);
+  if (y === null) return '';
+  const age = reThisYear() - y;
+  return RE_AGES.some(([n]) => n === age) ? `~${age}년` : `${y}년 이후`;
+};
+
+/** 양쪽 손잡이 슬라이더. kind: 'dep' | 'area' */
+function reSlider(kind) {
+  const steps = kind === 'dep' ? RE_DEP_SL : RE_AREA_SL;
+  const ticks = kind === 'dep' ? RE_DEP_TICKS : RE_AREA_TICKS;
+  const [kMin, kMax] = kind === 'dep' ? ['depMin', 'depMax'] : ['areaMin', 'areaMax'];
+  const last = steps.length - 1;
+  const a = reSlIdx(steps, rePrefs[kMin], false), b = Math.max(a, reSlIdx(steps, rePrefs[kMax], true));
+  const pct = (i) => (i / last) * 100;
+  const tickLabel = ([v, l]) => (l || (kind === 'area' ? reAreaTxt(v) : reMan(v)));
+  return `<div class="re-sl" data-sl="${kind}" style="--a:${pct(a)}%;--b:${pct(b)}%">
+      <div class="re-sl-track"><span class="re-sl-fill"></span></div>
+      <input type="range" min="0" max="${last}" step="1" value="${a}" data-re-sl="${kind}" data-end="min" aria-label="${kind === 'dep' ? '보증금' : '면적'} 최소">
+      <input type="range" min="0" max="${last}" step="1" value="${b}" data-re-sl="${kind}" data-end="max" aria-label="${kind === 'dep' ? '보증금' : '면적'} 최대">
     </div>
-    <details class="re-dongs" ${reDongOpen ? 'open' : ''}><summary>동·읍·면 고르기 <b>${sel.length ? `${sel.length}곳 선택` : '전체'}</b></summary>
-      <div class="re-dong-list">${dongs.map(([d, c]) => `<button type="button" class="${sel.includes(d) ? 'on' : ''}" data-re="dong" data-dong="${esc(d)}">${esc(d)} <small>${c}</small></button>`).join('') || '<span class="muted sm">불러온 거래가 없어요.</span>'}</div>
-      ${sel.length ? '<button type="button" class="btn btn-ghost re-dong-clear" data-re="dong-clear">동 선택 해제</button>' : ''}
-    </details>
-    ${n ? `<div class="re-search-foot"><span class="muted sm">조건 ${n}개 적용 중</span><button type="button" class="btn btn-ghost" data-re="filter-reset">조건 초기화</button></div>` : ''}
+    <div class="re-ticks">${ticks.map((t) => { const i = t[0] === -1 ? last : steps.indexOf(t[0]); return `<span style="left:${pct(i)}%">${esc(tickLabel(t))}</span>`; }).join('')}</div>`;
+}
+/** 슬라이더를 끄는 동안 위쪽 금액 글자만 바꿈 (다 끈 뒤 change 때 저장·다시 그림) */
+function reSliderLive(input) {
+  const box = input.closest('.re-sl');
+  if (!box) return;
+  const kind = box.dataset.sl;
+  const steps = kind === 'dep' ? RE_DEP_SL : RE_AREA_SL;
+  const last = steps.length - 1;
+  const [lo, hi] = box.querySelectorAll('input[type=range]');
+  if (Number(lo.value) > Number(hi.value)) { if (input === lo) lo.value = hi.value; else hi.value = lo.value; }
+  box.style.setProperty('--a', `${(lo.value / last) * 100}%`);
+  box.style.setProperty('--b', `${(hi.value / last) * 100}%`);
+  const fmt = kind === 'dep' ? reMan : reAreaTxt;
+  const label = document.querySelector(`[data-sl-label="${kind}"]`);
+  if (label) label.textContent = reRangeTxt(reSlVal(steps, Number(lo.value)), reSlVal(steps, Number(hi.value)), fmt) || '전체';
+}
+
+function reFilterBar(mini = false) {
+  const types = rePrefs.types || [];
+  const allTypes = Object.keys(RE_TYPES);
+  const typeTxt = types.length === allTypes.length ? '전체 유형' : types.length ? `${types.slice(0, 2).map((t) => RE_TYPES[t].replace(/\(.*\)/, '')).join(', ')}${types.length > 2 ? ` +${types.length - 2}` : ''}` : '유형 없음';
+  const dongs = rePrefs.dongs || [];
+  const sortLabel = (RE_SORTS.find(([k]) => k === rePrefs.sort) || RE_SORTS[0])[1];
+  const n = reFilterCount();
+  // [key, 칩 글자, 조건이 걸려 있나]
+  const chips = [
+    ['deal', rePrefs.jeonseOnly ? '전세' : '전세·월세', true],
+    ['type', typeTxt, types.length !== allTypes.length],
+    ['dep', reDepTxt() ? `보증금 ${reDepTxt()}` : '보증금', !!reDepTxt()],
+    ['area', reAreaRangeTxt() ? `면적 ${reAreaRangeTxt()}` : '면적', !!reAreaRangeTxt()],
+    ['year', reYearTxt() ? `사용승인일 ${reYearTxt()}` : '사용승인일', !!reYearTxt()],
+    ['dong', dongs.length ? `${dongs[0]}${dongs.length > 1 ? ` 외 ${dongs.length - 1}` : ''}` : '동·읍·면', dongs.length > 0],
+    ['months', `최근 ${rePrefs.months}개월`, false],
+    ['sort', sortLabel, false],
+  ];
+  const chip = ([k, label, on]) => `<div class="re-chip-wrap">
+      <button type="button" class="re-chip ${on ? 'on' : ''} ${rePop === k ? 'open' : ''}" data-re="pop" data-pop="${k}" aria-expanded="${rePop === k}">${esc(label)}<i class="re-caret" aria-hidden="true"></i></button>
+      ${rePop === k ? `<div class="re-pop re-pop-${k}" role="dialog">${rePopBody(k)}</div>` : ''}
+    </div>`;
+  return `<section class="card re-bar">
+    <div class="re-chip-wrap">
+      <button type="button" class="re-chip re-chip-region ${rePop === 'region' ? 'open' : ''}" data-re="pop" data-pop="region" aria-expanded="${rePop === 'region'}">📍 ${esc(reRegionName(rePrefs.lawd))}<i class="re-caret" aria-hidden="true"></i></button>
+      ${rePop === 'region' ? `<div class="re-pop re-pop-region" role="dialog">${rePopBody('region')}</div>` : ''}
+    </div>
+    ${mini ? '' : `<label class="re-bar-q"><span aria-hidden="true">🔍</span><input type="search" id="re-q" placeholder="단지명·동 검색" value="${esc(rePrefs.q ?? '')}" autocomplete="off" aria-label="단지명·동 검색"></label>`}
+    ${chips.filter(([k]) => !mini || k === 'type' || k === 'months').map(chip).join('')}
+    <div class="re-bar-end">
+      ${n && !mini ? `<button type="button" class="re-chip re-chip-reset" data-re="filter-reset" title="조건 초기화">↺ 초기화 <b>${n}</b></button>` : ''}
+      <button type="button" class="icon-btn" data-re="refresh" title="국토부 자료 새로 받기" aria-label="국토부 자료 새로 받기">↻</button>
+    </div>
   </section>`;
 }
+
+function rePopBody(k) {
+  const opt = (act, v, label, on, extra = '') => `<button type="button" class="re-opt ${on ? 'on' : ''}" data-re="${act}" data-v="${esc(v)}" ${extra}>${label}</button>`;
+  if (k === 'region') {
+    const custom = !RE_REGIONS.some(([c]) => c === rePrefs.lawd);
+    return `<h3>지역</h3><div class="re-opts">${RE_REGIONS.map(([c, nm]) => opt('pick-region', c, esc(nm), rePrefs.lawd === c)).join('')}</div>
+      <div class="re-pop-custom"><label for="re-lawd-custom" class="muted sm">다른 지역 · 법정동 코드 앞 5자리</label><input class="input" id="re-lawd-custom" inputmode="numeric" maxlength="5" value="${custom ? esc(rePrefs.lawd) : ''}" placeholder="예: 11680 (서울 강남구)"></div>`;
+  }
+  if (k === 'deal') {
+    return `<h3>거래 방식</h3><div class="re-opts">${opt('pick-deal', '1', '전세만', rePrefs.jeonseOnly)}${opt('pick-deal', '0', '전세 + 월세', !rePrefs.jeonseOnly)}</div>
+      <p class="muted sm">월세를 넣으면 보증금이 낮은 거래가 섞여 시세가 낮아 보여요.</p>`;
+  }
+  if (k === 'type') {
+    const types = rePrefs.types || [];
+    return `<h3>매물 유형 <small class="muted">여러 개 고를 수 있어요</small></h3><div class="re-opts">
+      ${opt('pick-type', 'all', '전체', types.length === Object.keys(RE_TYPES).length)}
+      ${Object.entries(RE_TYPES).map(([t, label]) => opt('pick-type', t, esc(label), types.includes(t))).join('')}</div>`;
+  }
+  if (k === 'dep') {
+    return `<div class="re-pop-head"><h3>보증금 <b class="re-sl-label" data-sl-label="dep">${esc(reDepTxt() || '전체')}</b></h3><button type="button" class="icon-btn sm" data-re="sl-reset" data-v="dep" title="보증금 조건 지우기" aria-label="보증금 조건 지우기">↺</button></div>
+      ${reSlider('dep')}
+      <div class="re-presets">${RE_DEP_PRESETS.map((p, i) => `<button type="button" class="${String(rePrefs.depMin) === String(p[1]) && String(rePrefs.depMax) === String(p[2]) ? 'on' : ''}" data-re="dep-preset" data-i="${i}">${p[0]}</button>`).join('')}</div>`;
+  }
+  if (k === 'area') {
+    const unit = rePrefs.areaUnit === 'py' ? 'py' : 'm2';
+    const presetOn = ([, mn, mx]) => String(rePrefs.areaMin) === String(mn) && String(rePrefs.areaMax) === String(mx);
+    return `<div class="re-pop-head"><h3>전용면적 <b class="re-sl-label" data-sl-label="area">${esc(reAreaRangeTxt() || '전체')}</b></h3>
+        <div class="re-unit-toggle" role="group" aria-label="면적 단위">${[['m2', '㎡'], ['py', '평']].map(([u, l]) => `<button type="button" class="${unit === u ? 'on' : ''}" data-re="area-unit" data-unit="${u}">${l}</button>`).join('')}</div>
+        <button type="button" class="icon-btn sm" data-re="sl-reset" data-v="area" title="면적 조건 지우기" aria-label="면적 조건 지우기">↺</button></div>
+      ${reSlider('area')}
+      <div class="re-presets">${RE_AREA_PRESETS.map((p, i) => `<button type="button" class="${presetOn(p) ? 'on' : ''}" data-re="area-preset" data-i="${i}">${p[0]}<small>${unit === 'py' ? `${p[1] ? rePy(p[1]) : 0}~${p[2] ? rePy(p[2]) : ''}평` : `${p[1] || 0}~${p[2] || ''}㎡`}</small></button>`).join('')}</div>
+      <p class="muted sm">1평 = 3.3058㎡ · 단위를 바꿔도 조건은 그대로예요</p>`;
+  }
+  if (k === 'year') {
+    const age = reAgeOf();
+    return `<h3>사용승인일 <small class="muted">건물이 지어진 지</small></h3><div class="re-opts re-opts-col">${RE_AGES.map(([a, label]) => opt('pick-age', a, label, a === '' ? age === null : age === a)).join('')}</div>`;
+  }
+  if (k === 'dong') {
+    const counts = new Map();
+    reMarket.rows.forEach((r) => { const d = reDongOf(r); if (d) counts.set(d, (counts.get(d) || 0) + 1); });
+    const list = [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0], 'ko'));
+    const sel = rePrefs.dongs || [];
+    return `<div class="re-pop-head"><h3>동·읍·면 <small class="muted">${sel.length ? `${sel.length}곳 선택` : '전체'}</small></h3>${sel.length ? '<button type="button" class="btn btn-ghost sm" data-re="dong-clear">선택 해제</button>' : ''}</div>
+      <div class="re-dong-list">${list.map(([d, c]) => `<button type="button" class="${sel.includes(d) ? 'on' : ''}" data-re="dong" data-dong="${esc(d)}">${esc(d)} <small>${c}</small></button>`).join('') || '<span class="muted sm">불러온 거래가 없어요.</span>'}</div>`;
+  }
+  if (k === 'months') return `<h3>거래 기간</h3><div class="re-opts">${[3, 6, 12].map((m) => opt('pick-months', m, `최근 ${m}개월`, rePrefs.months === m)).join('')}</div>`;
+  if (k === 'sort') return `<h3>정렬</h3><div class="re-opts re-opts-col">${RE_SORTS.map(([s, label]) => opt('pick-sort', s, label, rePrefs.sort === s)).join('')}</div>`;
+  return '';
+}
+/** 펼친 패널이 화면 오른쪽 밖으로 나가면 왼쪽으로 당김 */
+function reFixPop() {
+  const pop = document.querySelector('.re-pop');
+  if (!pop) return;
+  pop.style.left = '';
+  const r = pop.getBoundingClientRect();
+  const over = r.right - (window.innerWidth - 12);
+  if (over > 0) pop.style.left = `${-Math.min(over, r.left - 12)}px`;
+}
+const reRender = () => { render(); reFixPop(); };
 
 /* ───────── 화면 ───────── */
 function viewRealestate() {
@@ -2113,17 +2235,8 @@ function viewReItems() {
   </div>`;
 }
 
-function reControls() {
-  const regionOpts = RE_REGIONS.map(([c, n]) => `<option value="${c}" ${rePrefs.lawd === c ? 'selected' : ''}>${n}</option>`).join('');
-  const custom = !RE_REGIONS.some(([c]) => c === rePrefs.lawd);
-  return `<div class="card re-controls">
-    <div class="field"><label for="re-lawd">지역</label><select class="input" id="re-lawd">${regionOpts}<option value="custom" ${custom ? 'selected' : ''}>직접 입력 (법정동 코드 5자리)</option></select></div>
-    ${custom ? `<div class="field"><label for="re-lawd-custom">지역 코드</label><input class="input" id="re-lawd-custom" inputmode="numeric" maxlength="5" value="${esc(rePrefs.lawd)}" placeholder="예: 11680"></div>` : ''}
-    <div class="field"><span class="re-label">유형</span><div class="re-checks">${Object.entries(RE_TYPES).map(([k, label]) => `<label><input type="checkbox" data-re-type="${k}" ${rePrefs.types.includes(k) ? 'checked' : ''}> ${label}</label>`).join('')}</div></div>
-    <div class="field"><label for="re-months">기간</label><select class="input" id="re-months">${[3, 6, 12].map((m) => `<option value="${m}" ${rePrefs.months === m ? 'selected' : ''}>최근 ${m}개월</option>`).join('')}</select></div>
-    <button type="button" class="btn btn-ghost re-refresh" data-re="refresh" title="국토부 자료 새로 받기">↻ 새로고침</button>
-  </div>`;
-}
+/** 시세 비교 화면용: 지역·유형·기간만 있는 짧은 조건 바 */
+const reControls = () => reFilterBar(true);
 
 function reStatusBox() {
   if (!/^\d{5}$/.test(rePrefs.lawd)) return '<div class="finance-empty">지역 코드 5자리를 넣어 주세요. (예: 서울 강남구 11680)</div>';
@@ -2139,7 +2252,7 @@ function reStatusBox() {
 
 function viewReMarket() {
   const status = reStatusBox();
-  if (status) return reControls() + status;
+  if (status) return reFilterBar() + status;
   const rows = reFilteredRows();
   const deposits = rows.map((r) => r.deposit);
   const groups = new Map();
@@ -2163,8 +2276,7 @@ function viewReMarket() {
   const recent = [...rows].sort(by[1]).slice(0, 100);
   const sortLabel = (RE_SORTS.find(([k]) => k === rePrefs.sort) || RE_SORTS[0])[1];
   const price = (r) => (r.monthly ? `${reMan(r.deposit)} / 월 ${r.monthly}만` : reMan(r.deposit));
-  return `${reControls()}
-    ${reFilterPanel()}
+  return `${reFilterBar()}
     <div class="finance-insights">
       <section><span>거래 건수</span><strong>${rows.length.toLocaleString('ko-KR')}건</strong><small>${esc(reRegionName(rePrefs.lawd))} · 최근 ${rePrefs.months}개월</small></section>
       <section><span>보증금 중간값</span><strong>${rows.length ? reMan(reMedian(deposits)) : '-'}</strong><small>절반이 이보다 낮아요</small></section>
@@ -2321,6 +2433,12 @@ function bindRealestateEvents() {
     if (!location.hash.startsWith('#/realestate')) { reUnlocked = false; reLockMode = 'unlock'; reEditId = null; }
   });
   document.addEventListener('click', async (e) => {
+    // 조건 패널 밖을 누르면 패널 닫기
+    // (다른 버튼을 누른 거면 패널을 닫고 그 버튼 동작도 이어서 함)
+    if (rePop && state.route.view === 'realestate' && !e.target.closest?.('.re-pop, [data-re="pop"]')) {
+      rePop = null;
+      if (!e.target.closest?.('[data-re], [data-re-q]')) { reRender(); return; }
+    }
     const tr = e.target.closest?.('[data-re-q]');
     if (tr && state.route.view === 'realestate' && !e.target.closest('a, button')) { rePrefs.q = tr.dataset.reQ; saveRePrefs(); render(); return; }
     const btn = e.target.closest?.('[data-re]');
@@ -2336,25 +2454,42 @@ function bindRealestateEvents() {
     else if (act === 'refresh') loadReMarket(true);
     else if (act === 'calc-pct') { rePrefs.calc = { ...reCalc(), loan: '', loanPct: btn.dataset.pct }; saveRePrefs(); render(); }
     else if (act === 'link-edit') editReLink(btn.dataset.key, btn.dataset.name);
+    // ── 조건 바 ──
+    else if (act === 'pop') { rePop = rePop === btn.dataset.pop ? null : btn.dataset.pop; reRender(); }
+    else if (act === 'pick-region') { rePrefs.lawd = btn.dataset.v; rePrefs.dongs = []; rePop = null; saveRePrefs(); reRender(); }
+    else if (act === 'pick-deal') { rePrefs.jeonseOnly = btn.dataset.v === '1'; rePop = null; saveRePrefs(); reRender(); }
+    else if (act === 'pick-type') {
+      const t = btn.dataset.v, all = Object.keys(RE_TYPES), cur = rePrefs.types || [];
+      if (t === 'all') rePrefs.types = cur.length === all.length ? [] : [...all];
+      else rePrefs.types = all.filter((k) => (k === t ? !cur.includes(k) : cur.includes(k)));
+      saveRePrefs(); reRender();
+    } else if (act === 'pick-age') { rePrefs.yearMin = btn.dataset.v === '' ? '' : String(reThisYear() - Number(btn.dataset.v)); rePop = null; saveRePrefs(); reRender(); }
+    else if (act === 'pick-months') { rePrefs.months = Number(btn.dataset.v) || 6; rePop = null; saveRePrefs(); reRender(); }
+    else if (act === 'pick-sort') { rePrefs.sort = btn.dataset.v; rePop = null; saveRePrefs(); reRender(); }
+    else if (act === 'sl-reset') {
+      if (btn.dataset.v === 'dep') { rePrefs.depMin = ''; rePrefs.depMax = ''; } else { rePrefs.areaMin = ''; rePrefs.areaMax = ''; }
+      saveRePrefs(); reRender();
+    }
     else if (act === 'dep-preset') {
       const p = RE_DEP_PRESETS[Number(btn.dataset.i)];
       const on = p && String(rePrefs.depMin) === String(p[1]) && String(rePrefs.depMax) === String(p[2]);
       rePrefs.depMin = on ? '' : String(p[1]); rePrefs.depMax = on ? '' : String(p[2]);
-      saveRePrefs(); render();
-    } else if (act === 'area-unit') { rePrefs.areaUnit = btn.dataset.unit === 'py' ? 'py' : 'm2'; saveRePrefs(); render(); }
+      saveRePrefs(); reRender();
+    } else if (act === 'area-unit') { rePrefs.areaUnit = btn.dataset.unit === 'py' ? 'py' : 'm2'; saveRePrefs(); reRender(); }
     else if (act === 'area-preset') {
       const p = RE_AREA_PRESETS[Number(btn.dataset.i)];
       const on = p && String(rePrefs.areaMin) === String(p[1]) && String(rePrefs.areaMax) === String(p[2]);
       rePrefs.areaMin = on ? '' : String(p[1]); rePrefs.areaMax = on ? '' : String(p[2]);
-      saveRePrefs(); render();
+      saveRePrefs(); reRender();
     } else if (act === 'dong') {
       const d = btn.dataset.dong, cur = rePrefs.dongs || [];
       rePrefs.dongs = cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d];
-      reDongOpen = true; saveRePrefs(); render();
-    } else if (act === 'dong-clear') { rePrefs.dongs = []; saveRePrefs(); render(); }
+      reDongOpen = true; saveRePrefs(); reRender();
+    } else if (act === 'dong-clear') { rePrefs.dongs = []; saveRePrefs(); reRender(); }
     else if (act === 'filter-reset') {
       Object.assign(rePrefs, { q: '', depMin: '', depMax: '', areaMin: '', areaMax: '', yearMin: '', dongs: [] });
-      saveRePrefs(); render();
+      rePop = null;
+      saveRePrefs(); reRender();
     }
     else if (act === 'delete') {
       const it = reItems().find((x) => x.id === btn.dataset.id);
@@ -2367,6 +2502,7 @@ function bindRealestateEvents() {
   document.addEventListener('keydown', (e) => {
     const tr = e.target.closest?.('[data-re-q]');
     if (tr && e.key === 'Enter' && e.target === tr) tr.click();
+    if (e.key === 'Escape' && rePop && state.route.view === 'realestate') { rePop = null; reRender(); }
   });
   document.addEventListener('change', async (e) => {
     const el = e.target;
@@ -2400,12 +2536,20 @@ function bindRealestateEvents() {
       const x = el.value === '' ? '' : Math.max(0, Number(el.value) || 0);
       rePrefs[el.dataset.reArea] = x === '' ? '' : String(rePrefs.areaUnit === 'py' ? reM2(x) : x);
       saveRePrefs(); render();
+    } else if (el.dataset?.reSl) {
+      const kind = el.dataset.reSl, steps = kind === 'dep' ? RE_DEP_SL : RE_AREA_SL;
+      const [lo, hi] = el.closest('.re-sl').querySelectorAll('input[type=range]');
+      const [kMin, kMax] = kind === 'dep' ? ['depMin', 'depMax'] : ['areaMin', 'areaMax'];
+      rePrefs[kMin] = reSlVal(steps, Math.min(Number(lo.value), Number(hi.value)));
+      rePrefs[kMax] = reSlVal(steps, Math.max(Number(lo.value), Number(hi.value)));
+      saveRePrefs(); reRender();
     } else if (el.dataset?.reNum) { rePrefs[el.dataset.reNum] = el.value === '' ? '' : String(Math.max(0, Number(el.value) || 0)); saveRePrefs(); render(); }
     else if (el.id === 're-jeonse') { rePrefs.jeonseOnly = el.checked; saveRePrefs(); render(); }
   });
   document.addEventListener('toggle', (e) => { if (e.target.classList?.contains('re-dongs')) reDongOpen = e.target.open; }, true);
   let qTimer = null;
   document.addEventListener('input', (e) => {
+    if (e.target.dataset?.reSl) { reSliderLive(e.target); return; }
     if (e.target.id !== 're-q') return;
     clearTimeout(qTimer);
     qTimer = setTimeout(() => {
