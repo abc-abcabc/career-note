@@ -1005,6 +1005,23 @@ function reMan(n) {
   const eok = Math.floor(n / 10000), rest = n % 10000;
   return eok ? `${eok}억${rest ? ` ${rest.toLocaleString('ko-KR')}만` : ''}` : `${rest.toLocaleString('ko-KR')}만`;
 }
+/** 단위를 붙여 쓴 금액 → 만원 숫자. '1억 6400만', '1억6400', '1.6억', '5천', '164,000,000원' 모두 됨.
+   단위 없는 숫자는 100만 이상이면 원, 그보다 작으면 만원으로 봄. 빈칸 → '', 못 읽으면 null */
+function reParseMan(str) {
+  let t = String(str ?? '').replace(/[\s,]/g, '');
+  if (!t) return '';
+  const wonOnly = /원$/.test(t);
+  t = t.replace(/원$/, '');
+  if (!/^(\d+(\.\d+)?(억|천만|백만|만|천)?)+$/.test(t)) return null;
+  const parts = [...t.matchAll(/(\d+(?:\.\d+)?)(억|천만|백만|만|천)?/g)];
+  if (parts.length === 1 && !parts[0][2]) {
+    const n = Number(parts[0][1]);
+    return Math.round(wonOnly || n >= 1e6 ? n / 10000 : n);
+  }
+  const mul = { 억: 10000, 천만: 1000, 백만: 100, 만: 1, 천: 1000 };
+  return Math.round(parts.reduce((sum, [, n, u]) => sum + Number(n) * (u ? mul[u] : 1), 0));
+}
+const reManInput = (v) => (v === '' || v === null || v === undefined ? '' : reMan(v));
 const reMedian = (arr) => {
   if (!arr.length) return 0;
   const s = [...arr].sort((a, b) => a - b), mid = Math.floor(s.length / 2);
@@ -1221,8 +1238,8 @@ function reCalcPanel(medianDep) {
     <div class="re-calc-head"><h2>💸 전세 비용 추정</h2><small class="muted">${c.deposit === '' ? `전세금을 비워 두면 지금 검색 결과 중간값(${medianDep ? reMan(medianDep) : '-'})으로 계산해요` : '직접 넣은 전세금으로 계산해요'}</small></div>
     <div class="re-calc-body">
       <div class="re-calc-inputs">
-        <div class="field"><label for="rc-deposit">전세금 (만원)</label><input class="input" id="rc-deposit" data-re-calc="deposit" type="number" min="0" step="500" placeholder="${medianDep ? Math.round(medianDep) : '예: 15000'}" value="${v('deposit')}"><small class="muted">${dep ? reMan(dep) : ''}</small></div>
-        <div class="field"><label for="rc-loan">대출금 (만원)</label><input class="input" id="rc-loan" data-re-calc="loan" type="number" min="0" step="500" placeholder="비우면 전세금의 ${v('loanPct')}%" value="${v('loan')}">
+        <div class="field"><label for="rc-deposit">전세금</label><input class="input" id="rc-deposit" data-re-calc="deposit" data-re-money type="text" inputmode="text" placeholder="${medianDep ? reMan(medianDep) : '예: 1억 5000만'}" value="${esc(reManInput(c.deposit))}"></div>
+        <div class="field"><label for="rc-loan">대출금</label><input class="input" id="rc-loan" data-re-calc="loan" data-re-money type="text" inputmode="text" placeholder="비우면 전세금의 ${v('loanPct')}%" value="${esc(reManInput(c.loan))}">
           <div class="re-presets">${['0', '50', '70', '80', '90'].map((p) => `<button type="button" class="${c.loan === '' && c.loanPct === p ? 'on' : ''}" data-re="calc-pct" data-pct="${p}">${p}%</button>`).join('')}</div></div>
         <div class="field"><label for="rc-rate">대출 금리 (연 %)</label><input class="input" id="rc-rate" data-re-calc="rate" type="number" min="0" max="30" step="0.1" value="${v('rate')}"></div>
         <div class="field"><label for="rc-years">거주 기간 (년)</label><select class="input" id="rc-years" data-re-calc="years">${['1', '2', '3', '4'].map((y) => `<option value="${y}" ${String(c.years) === y ? 'selected' : ''}>${y}년</option>`).join('')}</select></div>
@@ -1435,7 +1452,7 @@ function reItemForm() {
     <div class="finance-form-grid">
       <div class="field"><label for="re-type">유형</label><select class="input" id="re-type" name="houseType">${sel('houseType', Object.entries(RE_TYPES), 'apt')}</select></div>
       <div class="field"><label for="re-region">지역</label><input class="input" id="re-region" name="region" maxlength="40" value="${v('region')}" placeholder="춘천시 동면"></div>
-      <div class="field"><label for="re-deposit">전세보증금(만원)</label><input class="input" id="re-deposit" name="deposit" type="number" min="0" step="100" value="${v('deposit')}" placeholder="29000"></div>
+      <div class="field"><label for="re-deposit">전세보증금</label><input class="input" id="re-deposit" name="deposit" type="text" inputmode="text" value="${esc(it?.deposit ? reMan(it.deposit) : '')}" placeholder="예: 2억 9000만"></div>
       <div class="field"><label for="re-area">전용면적(㎡)</label><input class="input" id="re-area" name="area" type="number" min="0" step="0.01" value="${v('area')}" placeholder="59"></div>
       <div class="field"><label for="re-dong">동</label><input class="input" id="re-dong" name="dong" maxlength="20" value="${v('dong')}" placeholder="104동"></div>
       <div class="field"><label for="re-floor">층</label><input class="input" id="re-floor" name="floor" maxlength="30" value="${v('floor')}" placeholder="저층 / 29층"></div>
@@ -1601,7 +1618,7 @@ function reItemFromForm(fd) {
   const t = (k, max) => String(fd[k] ?? '').trim().slice(0, max);
   return {
     name: t('name', 80), houseType: RE_TYPES[fd.houseType] ? fd.houseType : 'apt', region: t('region', 40),
-    deposit: Math.max(0, Number(fd.deposit) || 0), area: Math.max(0, Number(fd.area) || 0), dong: t('dong', 20), floor: t('floor', 30),
+    deposit: reParseMan(fd.deposit) || 0, area: Math.max(0, Number(fd.area) || 0), dong: t('dong', 20), floor: t('floor', 30),
     approvalDate: /^\d{4}-\d{2}-\d{2}$/.test(fd.approvalDate || '') ? fd.approvalDate : '', moveIn: t('moveIn', 60), source: t('source', 40),
     link: reSafeLink(t('link', 500)), naverStatus: RE_NAVER.includes(fd.naverStatus) ? fd.naverStatus : '미확인', matchName: t('matchName', 80), memo: t('memo', 1000),
   };
@@ -1777,6 +1794,12 @@ function bindRealestateEvents() {
     else if (el.id === 're-sort') { rePrefs.sort = el.value; saveRePrefs(); render(); }
     else if (el.dataset?.reCalc) {
       const k = el.dataset.reCalc;
+      if (el.dataset.reMoney !== undefined) {
+        const m = reParseMan(el.value);
+        if (m === null) { toast('금액을 읽지 못했어요. 예: 1억 6400만, 16400만, 164000000', 'error'); render(); return; }
+        rePrefs.calc = { ...reCalc(), [k]: m === '' ? '' : String(m) };
+        saveRePrefs(); render(); return;
+      }
       rePrefs.calc = { ...reCalc(), [k]: el.type === 'checkbox' ? el.checked : (el.value === '' ? '' : String(Math.max(0, Number(el.value) || 0))) };
       saveRePrefs(); render();
     } else if (el.dataset?.reArea) {
