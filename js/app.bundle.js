@@ -1974,7 +1974,9 @@ function reCalcPanel(medianDep) {
   const c = reCalc();
   const n = (v) => Math.max(0, Number(v) || 0);
   const dep = c.deposit !== '' ? n(c.deposit) : Math.round(medianDep || 0);
-  const loan = Math.min(dep, c.loan !== '' ? n(c.loan) : 0);
+  // 대출금은 금액 또는 '80%'처럼 비율로 저장됨. 비율이면 전세금이 바뀌어도 따라 계산
+  const loanPct = /%$/.test(String(c.loan)) ? Math.min(100, n(parseFloat(c.loan))) : null;
+  const loan = Math.min(dep, loanPct !== null ? Math.round(dep * loanPct / 100) : c.loan !== '' ? n(c.loan) : 0);
   const own = dep - loan;
   const years = Math.max(0.5, n(c.years) || 2), months = years * 12;
   const loanInt = loan * n(c.rate) / 100; // 연, 만원
@@ -1992,7 +1994,7 @@ function reCalcPanel(medianDep) {
     <div class="re-calc-body">
       <div class="re-calc-inputs">
         <div class="field"><label for="rc-deposit">전세금</label><input class="input" id="rc-deposit" data-re-calc="deposit" data-re-money type="text" inputmode="text" placeholder="${medianDep ? reMan(medianDep) : '예: 1억 5000만'}" value="${esc(reManInput(c.deposit))}"></div>
-        <div class="field"><label for="rc-loan">대출금</label><input class="input" id="rc-loan" data-re-calc="loan" data-re-money type="text" inputmode="text" placeholder="예: 1억 2000만 · 비우면 대출 없음" value="${esc(reManInput(c.loan))}"></div>
+        <div class="field"><label for="rc-loan">대출금</label><input class="input" id="rc-loan" data-re-calc="loan" data-re-money type="text" inputmode="text" placeholder="예: 1억 2000만 또는 80%" value="${esc(loanPct !== null ? reMan(loan) : reManInput(c.loan))}"><small class="muted">${loanPct !== null ? `전세금의 ${loanPct}%로 자동 계산` : dep && loan ? `전세금의 ${Math.round(loan / dep * 100)}%` : '금액이나 비율(%)을 넣어요 · 비우면 대출 없음'}</small></div>
         <div class="field"><label for="rc-rate">대출 금리 (연 %)</label><input class="input" id="rc-rate" data-re-calc="rate" type="number" min="0" max="30" step="0.1" value="${v('rate')}"></div>
         <div class="field"><label for="rc-years">거주 기간 (년)</label><select class="input" id="rc-years" data-re-calc="years">${['1', '2', '3', '4'].map((y) => `<option value="${y}" ${String(c.years) === y ? 'selected' : ''}>${y}년</option>`).join('')}</select></div>
         <div class="field"><label for="rc-save">내 돈 예금 금리 (연 %)</label><input class="input" id="rc-save" data-re-calc="saveRate" type="number" min="0" max="20" step="0.1" value="${v('saveRate')}"><small class="muted">자기자금을 예금에 뒀다면 받았을 이자(기회비용)</small></div>
@@ -2545,6 +2547,8 @@ function bindRealestateEvents() {
     else if (el.id === 're-sort') { rePrefs.sort = el.value; saveRePrefs(); render(); }
     else if (el.dataset?.reCalc) {
       const k = el.dataset.reCalc;
+      const pct = k === 'loan' && el.value.replace(/\s/g, '').match(/^(\d+(?:\.\d+)?)%$/);
+      if (pct) { rePrefs.calc = { ...reCalc(), loan: `${Math.min(100, Number(pct[1]))}%` }; saveRePrefs(); render(); return; }
       if (el.dataset.reMoney !== undefined) {
         const m = reParseMan(el.value);
         if (m === null) { toast('금액을 읽지 못했어요. 예: 1억 6400만, 16400만, 164000000', 'error'); render(); return; }
