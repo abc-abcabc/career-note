@@ -1758,6 +1758,9 @@ body.nav-sorting, body.nav-sorting * { cursor: grabbing !important; }
 .re-table tr:hover .re-link-edit, .re-link-edit:focus-visible { opacity: 1; }
 .re-link-edit:hover { background: var(--surface); color: #2563eb; }
 @media (hover: none) { .re-link-edit { opacity: 1; } }
+.re-fav { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; margin-right: 2px; border-radius: 6px; vertical-align: middle; }
+.re-fav:hover { background: var(--surface); color: #f59e0b; }
+.re-fav.on { color: #f59e0b; }
 /* 부동산 · 공급/전용 면적 칸 */
 .re-area { font-variant-numeric: tabular-nums; }
 .re-area .re-supply { color: var(--muted); font-size: 12px; }

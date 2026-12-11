@@ -1727,6 +1727,33 @@ function reNameCell(r, bold = true) {
   const label = esc(r.name || '(이름 없음)');
   return `<span class="re-name"><a href="${esc(custom || reMapUrl(r))}" target="_blank" rel="noopener noreferrer" title="${custom ? '직접 적은 링크 열기' : '네이버 지도에서 보기'}">${bold ? `<b>${label}</b>` : label}<span class="re-name-ico">${custom ? '🔗' : '📍'}</span></a><button type="button" class="re-link-edit" data-re="link-edit" data-key="${esc(reLinkKey(r))}" data-name="${esc(r.name || r.dong)}" title="이 단지 링크 직접 적기" aria-label="링크 직접 적기">✎</button></span>`;
 }
+/* 시세 검색 결과에서 바로 관심 매물로 담기 (☆ 버튼) */
+const reFavSame = (x, r) => x.name === r.name && x.houseType === r.type && Math.round(Number(x.area) || 0) === Math.round(Number(r.area) || 0);
+/** r: 단지 묶음 또는 거래 한 건, deposit: 담을 보증금(만원), extra: 층·건축연도 등 */
+function reFavBtn(r, deposit, extra = {}) {
+  const has = reItems().some((x) => reFavSame(x, r));
+  const data = { name: r.name || '', type: r.type, dong: r.dong || '', area: r.area || 0, deposit: Math.round(deposit || 0), monthly: r.monthly || 0, ...extra };
+  return `<button type="button" class="re-fav ${has ? 'on' : ''}" data-re="fav-add" data-fav="${esc(JSON.stringify(data))}" title="${has ? '관심 매물에 있어요' : '관심 매물로 담기'}" aria-label="${has ? '관심 매물에 있음' : '관심 매물로 담기'}">${has ? '★' : '☆'}</button>`;
+}
+async function addReFav(raw) {
+  let d;
+  try { d = JSON.parse(raw); } catch { return; }
+  if (!RE_TYPES[d.type]) return;
+  const list = reItems();
+  if (list.some((x) => reFavSame(x, d))) { toast('이미 관심 매물에 있어요. 관심 매물 탭에서 고칠 수 있어요.'); return; }
+  const city = reRegionName(rePrefs.lawd).replace(/^강원\s*/, '').replace(/^지역코드.*/, '');
+  const memo = [d.basis, d.buildYear ? `${d.buildYear}년 건축` : '', d.monthly ? `월세 ${d.monthly}만 거래` : ''].filter(Boolean).join(' · ');
+  const item = {
+    id: `re_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    name: String(d.name || (d.type === 'sh' ? `${d.dong} 단독·다가구` : '이름 없음')).slice(0, 80), houseType: d.type,
+    region: [city, d.dong].filter(Boolean).join(' ').slice(0, 40), deposit: Math.max(0, Math.round(Number(d.deposit) || 0)),
+    area: Math.max(0, Number(d.area) || 0), dong: '', floor: d.floor ? `${d.floor}층` : '', approvalDate: '', moveIn: '',
+    source: '국토부 실거래', link: reSafeLink(reLinks()[reLinkKey(d)]) || '', naverStatus: '미확인', matchName: '', memo: memo.slice(0, 1000),
+    createdAt: new Date().toISOString(),
+  };
+  await saveReItems([...list, item], `'${item.name}'을(를) 관심 매물에 담았어요.`);
+  render();
+}
 async function editReLink(key, name) {
   const cur = reLinks()[key] || '';
   const v = window.prompt(`'${name}'을(를) 누르면 열 주소를 적어 주세요.\n(네이버 부동산 단지 페이지, 네이버 지도 장소 링크 등 · 비우면 네이버 지도 검색으로 돌아가요)`, cur);
@@ -1994,7 +2021,7 @@ function reCalcPanel(medianDep) {
     <div class="re-calc-body">
       <div class="re-calc-inputs">
         <div class="field"><label for="rc-deposit">전세금</label><input class="input" id="rc-deposit" data-re-calc="deposit" data-re-money type="text" inputmode="text" placeholder="${medianDep ? reMan(medianDep) : '예: 1억 5000만'}" value="${esc(reManInput(c.deposit))}"></div>
-        <div class="field"><label for="rc-loan">대출금</label><input class="input" id="rc-loan" data-re-calc="loan" data-re-money type="text" inputmode="text" placeholder="예: 1억 2000만 또는 80%" value="${esc(loanPct !== null ? reMan(loan) : reManInput(c.loan))}"><small class="muted">${loanPct !== null ? `전세금의 ${loanPct}%로 자동 계산` : dep && loan ? `전세금의 ${Math.round(loan / dep * 100)}%` : '금액이나 비율(%)을 넣어요 · 비우면 대출 없음'}</small></div>
+        <div class="field"><label for="rc-loan">대출금</label><input class="input" id="rc-loan" data-re-calc="loan" data-re-money type="text" inputmode="text" placeholder="1억 2000만 또는 80%" value="${esc(loanPct !== null ? reMan(loan) : reManInput(c.loan))}"><small class="muted">${loanPct !== null ? `전세금의 ${loanPct}%로 자동 계산` : dep && loan ? `전세금의 ${Math.round(loan / dep * 100)}%` : '금액이나 비율(%)을 넣어요 · 비우면 대출 없음'}</small></div>
         <div class="field"><label for="rc-rate">대출 금리 (연 %)</label><input class="input" id="rc-rate" data-re-calc="rate" type="number" min="0" max="30" step="0.1" value="${v('rate')}"></div>
         <div class="field"><label for="rc-years">거주 기간 (년)</label><select class="input" id="rc-years" data-re-calc="years">${['1', '2', '3', '4'].map((y) => `<option value="${y}" ${String(c.years) === y ? 'selected' : ''}>${y}년</option>`).join('')}</select></div>
         <div class="field"><label for="rc-save">내 돈 예금 금리 (연 %)</label><input class="input" id="rc-save" data-re-calc="saveRate" type="number" min="0" max="20" step="0.1" value="${v('saveRate')}"><small class="muted">자기자금을 예금에 뒀다면 받았을 이자(기회비용)</small></div>
@@ -2302,13 +2329,13 @@ function viewReMarket() {
       <section><span>단지·면적 묶음</span><strong>${groups.size.toLocaleString('ko-KR')}곳</strong><small>${reMarket.failed ? `${reMarket.failed}건 불러오기 실패` : '국토부 신고 자료 기준'}</small></section>
     </div>
     ${reCalcPanel(rows.length ? reMedian(rows.filter((r) => !r.monthly).map((r) => r.deposit)) || reMedian(deposits) : 0)}
-    ${rows.length ? `<section class="card re-table-wrap"><h2>단지별 시세 <small class="muted">${sortLabel} · ${table.length > 150 ? '150곳만 표시 · ' : ''}단지 이름: 지도 열기 · ✎: 링크 직접 적기 · 나머지 칸: 그 단지만 보기</small></h2>
+    ${rows.length ? `<section class="card re-table-wrap"><h2>단지별 시세 <small class="muted">${sortLabel} · ${table.length > 150 ? '150곳만 표시 · ' : ''}☆: 관심 매물로 담기 · 단지 이름: 지도 열기 · ✎: 링크 직접 적기 · 나머지 칸: 그 단지만 보기</small></h2>
       <div class="re-table-scroll"><table class="re-table"><thead><tr><th>단지</th><th>유형</th><th>동</th><th title="공급면적은 아파트만 전용 × 1.33으로 추정한 값이에요">공급(추정) / 전용</th><th>건축</th><th>건수</th><th>중간값</th><th>범위</th><th>최근 거래</th></tr></thead><tbody>
-      ${shownTable.map((g) => `<tr data-re-q="${esc(g.type === 'sh' ? reDongOf(g) : g.name)}" tabindex="0"><td>${reNameCell(g)}</td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td class="re-area">${reArea(g.area, g.type)}</td><td>${esc(g.latest.buildYear || '-')}</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
+      ${shownTable.map((g) => `<tr data-re-q="${esc(g.type === 'sh' ? reDongOf(g) : g.name)}" tabindex="0"><td>${reFavBtn(g, g.median, { buildYear: g.latest.buildYear, basis: `실거래 중간값(${g.count}건)` })}${reNameCell(g)}</td><td>${RE_TYPES[g.type]}</td><td>${esc(g.dong)}</td><td class="re-area">${reArea(g.area, g.type)}</td><td>${esc(g.latest.buildYear || '-')}</td><td>${g.count}</td><td><b>${reMan(g.median)}</b></td><td class="muted">${reMan(g.min)} ~ ${reMan(g.max)}</td><td>${price(g.latest)} <small class="muted">${esc(fmtDate(g.latest.date))}</small></td></tr>`).join('')}
       </tbody></table></div></section>
       <section class="card re-table-wrap"><h2>거래 목록 <small class="muted">${sortLabel} · ${rows.length > 100 ? `${rows.length.toLocaleString('ko-KR')}건 중 100건` : `${rows.length}건`}</small></h2>
       <div class="re-table-scroll"><table class="re-table"><thead><tr><th>계약일</th><th>단지</th><th>유형</th><th>동</th><th title="공급면적은 아파트만 전용 × 1.33으로 추정한 값이에요">공급(추정) / 전용</th><th>층</th><th>건축</th><th>보증금</th><th>구분</th></tr></thead><tbody>
-      ${recent.map((r) => `<tr><td>${esc(fmtDate(r.date))}</td><td>${reNameCell(r, false)}</td><td>${RE_TYPES[r.type]}</td><td>${esc(r.dong)}</td><td class="re-area">${reArea(r.area, r.type)}</td><td>${esc(r.floor || '-')}</td><td>${esc(r.buildYear || '-')}</td><td><b>${price(r)}</b>${r.preDeposit && r.contractType === '갱신' ? ` <small class="muted">(종전 ${reMan(r.preDeposit)})</small>` : ''}</td><td>${esc(r.contractType || '-')}</td></tr>`).join('')}
+      ${recent.map((r) => `<tr><td>${esc(fmtDate(r.date))}</td><td>${reFavBtn(r, r.deposit, { floor: r.floor, buildYear: r.buildYear, basis: `${fmtDate(r.date)} 거래` })}${reNameCell(r, false)}</td><td>${RE_TYPES[r.type]}</td><td>${esc(r.dong)}</td><td class="re-area">${reArea(r.area, r.type)}</td><td>${esc(r.floor || '-')}</td><td>${esc(r.buildYear || '-')}</td><td><b>${price(r)}</b>${r.preDeposit && r.contractType === '갱신' ? ` <small class="muted">(종전 ${reMan(r.preDeposit)})</small>` : ''}</td><td>${esc(r.contractType || '-')}</td></tr>`).join('')}
       </tbody></table></div></section>` : '<div class="finance-empty">조건에 맞는 거래가 없어요. 조건을 넓혀 보세요.</div>'}`;
 }
 
@@ -2471,6 +2498,7 @@ function bindRealestateEvents() {
     else if (act === 'export') exportReCsv();
     else if (act === 'refresh') loadReMarket(true);
     else if (act === 'link-edit') editReLink(btn.dataset.key, btn.dataset.name);
+    else if (act === 'fav-add') addReFav(btn.dataset.fav);
     // ── 조건 바 ──
     else if (act === 'pop') { rePop = rePop === btn.dataset.pop ? null : btn.dataset.pop; reRender(); }
     else if (act === 'pick-region') { rePrefs.lawd = btn.dataset.v; rePrefs.dongs = []; rePop = null; saveRePrefs(); reRender(); }
