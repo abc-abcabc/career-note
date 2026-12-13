@@ -1846,3 +1846,33 @@ body.nav-sorting, body.nav-sorting * { cursor: grabbing !important; }
   .re-pop-dep, .re-pop-area, .re-pop-dong { width: calc(100vw - 40px); }
   .re-opts-col { grid-template-columns: 1fr; }
 }
+
+/* 아이젠하워 매트릭스 */
+.mx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.mx-quad { display: flex; flex-direction: column; min-height: 300px; padding: 18px; border-top: 3px solid var(--c); transition: border-color .15s, background .15s; }
+.mx-quad.mx-over { border-color: var(--c); background: color-mix(in srgb, var(--c) 9%, transparent); }
+.mx-head { display: flex; align-items: center; gap: 8px; }
+.mx-head h2 { margin: 0; color: var(--c); font-size: 15.5px; }
+.mx-no { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--c); color: #0b1020; font-size: 12px; font-weight: 800; flex: none; }
+.mx-count { margin-left: auto; font-family: var(--font-num); font-size: 13px; color: var(--muted); }
+.mx-hint { margin: 4px 0 12px 30px; font-size: 13px; color: var(--muted); }
+.mx-add { display: flex; gap: 8px; margin-bottom: 6px; }
+.mx-add .input { flex: 1; min-width: 0; }
+.mx-list { list-style: none; margin: 0; padding: 0; }
+.mx-item { display: flex; align-items: flex-start; gap: 8px; padding: 9px 2px; border-top: 1px solid var(--border); }
+.mx-list > .mx-item:first-child { border-top: 0; }
+.mx-item.mx-dragging { opacity: .4; }
+.mx-grip { cursor: grab; color: var(--muted); font-size: 13px; letter-spacing: -2px; padding: 2px 6px 0 0; user-select: none; flex: none; }
+.mx-grip:active { cursor: grabbing; }
+.mx-text { flex: 1; min-width: 0; overflow-wrap: anywhere; outline: none; border-radius: 6px; padding: 1px 4px; margin: -1px -4px; line-height: 1.5; }
+.mx-text:focus { background: var(--surface-2); }
+.mx-item.done .mx-text { color: var(--muted); text-decoration: line-through; }
+.mx-tools { display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity .15s; flex: none; }
+.mx-item:hover .mx-tools, .mx-item:focus-within .mx-tools { opacity: 1; }
+.mx-move { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 12px; padding: 2px 4px; cursor: pointer; }
+.mx-empty { flex: 1; display: grid; place-items: center; color: var(--muted); font-size: 14px; padding: 24px 0; }
+.mx-done { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+.mx-done summary { cursor: pointer; color: var(--muted); font-size: 13.5px; padding: 6px 0; user-select: none; }
+.mx-clear { margin-top: 6px; font-size: 13px; }
+@media (hover: none) { .mx-tools { opacity: .75; } .mx-grip { display: none; } }
+@media (max-width: 860px) { .mx-grid { grid-template-columns: 1fr; } .mx-quad { min-height: 0; } }

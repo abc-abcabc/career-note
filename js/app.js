@@ -159,11 +159,11 @@ function parseHash() {
   const [view, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (view === 'c' && arg === 'health') { state.growthView = 'health'; return { view: 'category', cat: 'dailylog' }; }
   if (view === 'c' && CATEGORY_MAP[arg]) return { view: 'category', cat: arg };
-  if (['dashboard', 'today', 'thinking', 'news', 'timeline', 'challenges', 'finance', 'realestate', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
+  if (['dashboard', 'today', 'matrix', 'thinking', 'news', 'timeline', 'challenges', 'finance', 'realestate', 'resume', 'settings', 'apps'].includes(view)) return { view, cat: null };
   return { view: 'dashboard', cat: null };
 }
 
-const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', thinking: 'Thinking', news: '교육뉴스', timeline: '타임라인', finance: '금융', realestate: '부동산', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
+const PAGE_TITLES = { dashboard: '대시보드', today: 'Today', matrix: '매트릭스', thinking: 'Thinking', news: '교육뉴스', timeline: '타임라인', finance: '금융', realestate: '부동산', challenges: '도전', resume: '이력서 출력', settings: '설정', apps: '내 웹앱' };
 
 function viewChallenges() {
   const year = state.challengeYear;
@@ -241,6 +241,166 @@ async function saveChallenges(items) {
   render();
 }
 
+/* ───────────────────────── 아이젠하워 매트릭스 ───────────────────────── */
+// 데이터: settings.matrix = [{ id, text, q: 1~4, done, doneAt }]
+const MX_QUADS = [
+  { q: 1, no: 'Ⅰ', title: '중요하고 급한 일', hint: '지금 바로 하기', c: '#f87171' },
+  { q: 2, no: 'Ⅱ', title: '중요하지만 급하지 않은 일', hint: '날을 정해 꾸준히 하기', c: '#fbbf24' },
+  { q: 3, no: 'Ⅲ', title: '중요하지 않지만 급한 일', hint: '짧게 끝내거나 맡기기', c: '#60a5fa' },
+  { q: 4, no: 'Ⅳ', title: '중요하지도 급하지도 않은 일', hint: '줄이거나 버리기', c: '#34d399' },
+];
+const mxItems = () => (Array.isArray(state.settings.matrix) ? state.settings.matrix : [])
+  .filter((i) => i && i.id)
+  .map((i) => ({ id: String(i.id), text: String(i.text || ''), q: [1, 2, 3, 4].includes(Number(i.q)) ? Number(i.q) : 4, done: !!i.done, doneAt: i.doneAt || null }));
+state.mxDoneOpen = {};
+async function saveMatrix(list, { rerender = true } = {}) {
+  state.settings = { ...state.settings, matrix: list };
+  if (rerender) render();
+  try { await store.saveSettings({ ...state.settings }); } catch (err) { handleError(err); }
+}
+function mxMove(id, q, beforeId = null) {
+  const list = mxItems();
+  const it = list.find((i) => i.id === id);
+  if (!it || (it.q === q && !beforeId)) return;
+  const rest = list.filter((i) => i.id !== id);
+  const at = beforeId ? rest.findIndex((i) => i.id === beforeId) : -1;
+  if (at < 0) rest.push({ ...it, q }); else rest.splice(at, 0, { ...it, q });
+  saveMatrix(rest);
+}
+
+function viewMatrix() {
+  const items = mxItems();
+  const li = (i) => `<li class="mx-item ${i.done ? 'done' : ''}" data-mx-id="${esc(i.id)}">
+    ${i.done ? '' : '<span class="mx-grip" draggable="true" title="끌어서 옮기기" aria-hidden="true">⋮⋮</span>'}
+    <input type="checkbox" class="td-check" data-mx-toggle="${esc(i.id)}" ${i.done ? 'checked' : ''} aria-label="완료 표시">
+    <span class="mx-text" ${i.done ? '' : 'contenteditable="true"'} spellcheck="false" data-mx-edit="${esc(i.id)}">${esc(i.text)}</span>
+    <span class="mx-tools">
+      ${i.done ? '' : `<select class="mx-move" data-mx-move="${esc(i.id)}" title="다른 칸으로 옮기기" aria-label="다른 칸으로 옮기기">${MX_QUADS.map((x) => `<option value="${x.q}" ${x.q === i.q ? 'selected' : ''}>${x.no}</option>`).join('')}</select>
+      <button type="button" class="icon-btn sm" data-mx-action="today" data-id="${esc(i.id)}" title="Today 할 일로 보내기" aria-label="Today 할 일로 보내기">☀️</button>`}
+      <button type="button" class="icon-btn sm danger" data-mx-action="delete" data-id="${esc(i.id)}" title="삭제" aria-label="삭제">✕</button>
+    </span>
+  </li>`;
+  const quad = (x) => {
+    const open = items.filter((i) => i.q === x.q && !i.done);
+    const done = items.filter((i) => i.q === x.q && i.done);
+    return `<section class="card mx-quad" style="--c:${x.c}" data-mx-quad="${x.q}">
+      <header class="mx-head"><span class="mx-no">${x.no}</span><h2>${x.title}</h2><span class="mx-count">${open.length}</span></header>
+      <p class="mx-hint">${x.hint}</p>
+      <form class="mx-add" data-mx-add="${x.q}" autocomplete="off"><input class="input" type="text" name="text" maxlength="300" placeholder="할 일 추가…" aria-label="${x.title}에 할 일 추가"><button class="btn btn-ghost" type="submit">추가</button></form>
+      ${open.length ? `<ul class="mx-list">${open.map(li).join('')}</ul>` : '<p class="mx-empty">할 일 없음</p>'}
+      ${done.length ? `<details class="mx-done" data-mx-done="${x.q}" ${state.mxDoneOpen[x.q] ? 'open' : ''}><summary>완료 ${done.length}</summary><ul class="mx-list">${done.map(li).join('')}</ul><button type="button" class="btn btn-ghost mx-clear" data-mx-action="clear" data-q="${x.q}">완료 항목 지우기</button></details>` : ''}
+    </section>`;
+  };
+  return `<header class="page-head"><div class="ph-icon">🧭</div><div class="ph-text"><h1>아이젠하워 매트릭스</h1><p>중요한지, 급한지로 할 일을 나눠 보세요. ⋮⋮을 끌거나 Ⅰ~Ⅳ를 골라 칸을 옮길 수 있어요.</p></div></header>
+  <div class="mx-grid">${MX_QUADS.map(quad).join('')}</div>`;
+}
+
+function bindMatrixEvents() {
+  document.addEventListener('submit', (e) => {
+    const f = e.target.closest?.('[data-mx-add]');
+    if (!f) return;
+    e.preventDefault();
+    const q = Number(f.dataset.mxAdd);
+    const text = f.elements.text.value.trim();
+    if (!text) return;
+    saveMatrix([...mxItems(), { id: crypto.randomUUID(), text, q, done: false, doneAt: null }]);
+    $(`[data-mx-add="${q}"] input`)?.focus();
+  });
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset?.mxToggle) {
+      const id = el.dataset.mxToggle;
+      saveMatrix(mxItems().map((i) => (i.id === id ? { ...i, done: el.checked, doneAt: el.checked ? Date.now() : null } : i)));
+    } else if (el.dataset?.mxMove) {
+      mxMove(el.dataset.mxMove, Number(el.value));
+    }
+  });
+  document.addEventListener('click', async (e) => {
+    const t = e.target.closest?.('[data-mx-action]');
+    if (!t) return;
+    const id = t.dataset.id;
+    const list = mxItems();
+    if (t.dataset.mxAction === 'delete') {
+      saveMatrix(list.filter((i) => i.id !== id));
+    } else if (t.dataset.mxAction === 'today') {
+      const it = list.find((i) => i.id === id);
+      if (!it) return;
+      const d = todayStr();
+      const day = getDay(d);
+      if (day.items.some((x) => x.text === it.text && !x.done)) { toast('이미 오늘 할 일에 있어요.'); return; }
+      await saveDay(d, { items: [...day.items, { id: crypto.randomUUID(), text: it.text, done: false }], memo: day.memo }, { rerender: false });
+      toast('Today 할 일에 넣었어요.');
+    } else if (t.dataset.mxAction === 'clear') {
+      const q = Number(t.dataset.q);
+      const n = list.filter((i) => i.q === q && i.done).length;
+      if (!(await confirmDialog('완료 항목 지우기', `이 칸의 완료한 할 일 ${n}개를 지울까요?`))) return;
+      saveMatrix(list.filter((i) => !(i.q === q && i.done)));
+    }
+  });
+  document.addEventListener('focusout', (e) => {
+    const el = e.target;
+    if (!el.dataset?.mxEdit) return;
+    const id = el.dataset.mxEdit;
+    const text = el.textContent.replace(/\s+/g, ' ').trim().slice(0, 300);
+    const cur = mxItems().find((i) => i.id === id);
+    if (!cur || cur.text === text) return;
+    if (!text) { el.textContent = cur.text; return; }
+    saveMatrix(mxItems().map((i) => (i.id === id ? { ...i, text } : i)), { rerender: false });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.dataset?.mxEdit) { e.preventDefault(); e.target.blur(); }
+  });
+  document.addEventListener('paste', (e) => {
+    if (!e.target.dataset?.mxEdit) return;
+    e.preventDefault();
+    document.execCommand('insertText', false, (e.clipboardData.getData('text/plain') || '').replace(/\s+/g, ' '));
+  });
+  document.addEventListener('toggle', (e) => {
+    if (e.target.dataset?.mxDone) state.mxDoneOpen[e.target.dataset.mxDone] = e.target.open;
+  }, true);
+  // 끌어서 옮기기 (⋮⋮ 손잡이)
+  let dragId = null;
+  const clearMarks = () => $$('.mx-dragging, .mx-over').forEach((el) => el.classList.remove('mx-dragging', 'mx-over'));
+  document.addEventListener('dragstart', (e) => {
+    const grip = e.target.closest?.('.mx-grip');
+    if (!grip) return;
+    const li = grip.closest('.mx-item');
+    dragId = li.dataset.mxId;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragId);
+    e.dataTransfer.setDragImage(li, 16, 16);
+    li.classList.add('mx-dragging');
+  });
+  document.addEventListener('dragend', () => { dragId = null; clearMarks(); });
+  document.addEventListener('dragover', (e) => {
+    if (!dragId) return;
+    const quad = e.target.closest?.('[data-mx-quad]');
+    if (!quad) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    $$('.mx-over').forEach((el) => el !== quad && el.classList.remove('mx-over'));
+    quad.classList.add('mx-over');
+  });
+  document.addEventListener('drop', (e) => {
+    if (!dragId) return;
+    const quad = e.target.closest?.('[data-mx-quad]');
+    if (!quad) return;
+    e.preventDefault();
+    // 놓은 자리의 항목 앞(위쪽 절반) 또는 뒤로 넣기
+    let beforeId = null;
+    const over = e.target.closest('.mx-item:not(.done)');
+    if (over && over.dataset.mxId !== dragId) {
+      const r = over.getBoundingClientRect();
+      const target = e.clientY < r.top + r.height / 2 ? over : over.nextElementSibling;
+      beforeId = target?.dataset.mxId || null;
+    }
+    const id = dragId;
+    dragId = null;
+    clearMarks();
+    mxMove(id, Number(quad.dataset.mxQuad), beforeId);
+  });
+}
+
 /* ───────────────────────── Today (오늘 할 일 + 날짜별 메모) ───────────────────────── */
 // 데이터: settings.daily[YYYY-MM-DD] = { items: [{ id, text, done }], memo }
 const TD_DOW = ['일', '월', '화', '수', '목', '금', '토'];
@@ -272,7 +432,7 @@ async function saveDay(date, day, { rerender = true } = {}) {
   if (rerender) render();
   try { await store.saveSettings({ ...state.settings }); } catch (err) { handleError(err); }
 }
-const todayTyping = () => ['today', 'thinking'].includes(state.route.view) && !!document.activeElement?.matches?.('#view textarea, #view input[type="text"], #view input[type="search"], #view [contenteditable="true"]');
+const todayTyping = () => ['today', 'matrix', 'thinking'].includes(state.route.view) && !!document.activeElement?.matches?.('#view textarea, #view input[type="text"], #view input[type="search"], #view [contenteditable="true"]');
 const dayHasContent = (d) => d.items.length > 0 || d.memo.trim() !== '';
 
 function hl(text, q) {
@@ -2023,6 +2183,7 @@ function render() {
   const html = {
     dashboard: viewDashboard,
     today: viewToday,
+    matrix: viewMatrix,
     thinking: viewThinking,
     news: viewNews,
     timeline: viewTimeline,
@@ -4745,6 +4906,7 @@ function resetFilters() {
 
 function bindEvents() {
   bindTodayEvents();
+  bindMatrixEvents();
   bindThinkingEvents();
   bindRealestateEvents();
   bindNavSort();
