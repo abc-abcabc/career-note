@@ -1029,7 +1029,7 @@ function viewMatrix() {
     <span class="mx-text" ${i.done ? '' : 'contenteditable="true"'} spellcheck="false" data-mx-edit="${esc(i.id)}">${esc(i.text)}</span>
     <span class="mx-tools">
       ${i.done ? '' : `<select class="mx-move" data-mx-move="${esc(i.id)}" title="다른 칸으로 옮기기" aria-label="다른 칸으로 옮기기">${MX_QUADS.map((x) => `<option value="${x.q}" ${x.q === i.q ? 'selected' : ''}>${x.no}</option>`).join('')}</select>
-      <button type="button" class="icon-btn sm" data-mx-action="today" data-id="${esc(i.id)}" title="Today 할 일로 보내기" aria-label="Today 할 일로 보내기">☀️</button>`}
+      <button type="button" class="icon-btn sm" data-mx-action="today" data-id="${esc(i.id)}" title="Today 할 일로 보내기" aria-label="Today 할 일로 보내기">📅</button>`}
       <button type="button" class="icon-btn sm danger" data-mx-action="delete" data-id="${esc(i.id)}" title="삭제" aria-label="삭제">✕</button>
     </span>
   </li>`;
