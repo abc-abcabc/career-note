@@ -291,7 +291,7 @@ function viewMatrix() {
       ${done.length ? `<details class="mx-done" data-mx-done="${x.q}" ${state.mxDoneOpen[x.q] ? 'open' : ''}><summary>완료 ${done.length}</summary><ul class="mx-list">${done.map(li).join('')}</ul><button type="button" class="btn btn-ghost mx-clear" data-mx-action="clear" data-q="${x.q}">완료 항목 지우기</button></details>` : ''}
     </section>`;
   };
-  return `<header class="page-head"><div class="ph-icon">🧭</div><div class="ph-text"><h1>아이젠하워 매트릭스</h1><p>중요한지, 급한지로 할 일을 나눠 보세요. ⋮⋮을 끌거나 Ⅰ~Ⅳ를 골라 칸을 옮길 수 있어요.</p></div></header>
+  return `<header class="page-head"><div class="ph-icon">🪟</div><div class="ph-text"><h1>아이젠하워 매트릭스</h1><p>중요한지, 급한지로 할 일을 나눠 보세요. ⋮⋮을 끌거나 Ⅰ~Ⅳ를 골라 칸을 옮길 수 있어요.</p></div></header>
   <div class="mx-grid">${MX_QUADS.map(quad).join('')}</div>`;
 }
 
