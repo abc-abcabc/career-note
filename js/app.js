@@ -258,10 +258,12 @@ async function saveMatrix(list, { rerender = true } = {}) {
   if (rerender) render();
   try { await store.saveSettings({ ...state.settings }); } catch (err) { handleError(err); }
 }
-function mxMove(id, q, beforeId = null) {
+// beforeId가 없으면 그 칸의 맨 끝으로. 같은 칸 안에서 맨 끝으로 옮길 때는 toEnd: true.
+function mxMove(id, q, beforeId = null, { toEnd = false } = {}) {
   const list = mxItems();
   const it = list.find((i) => i.id === id);
-  if (!it || (it.q === q && !beforeId)) return;
+  if (beforeId === id) beforeId = null;
+  if (!it || (it.q === q && !beforeId && !toEnd)) return;
   const rest = list.filter((i) => i.id !== id);
   const at = beforeId ? rest.findIndex((i) => i.id === beforeId) : -1;
   if (at < 0) rest.push({ ...it, q }); else rest.splice(at, 0, { ...it, q });
@@ -387,17 +389,19 @@ function bindMatrixEvents() {
     if (!quad) return;
     e.preventDefault();
     // 놓은 자리의 항목 앞(위쪽 절반) 또는 뒤로 넣기
-    let beforeId = null;
-    const over = e.target.closest('.mx-item:not(.done)');
-    if (over && over.dataset.mxId !== dragId) {
-      const r = over.getBoundingClientRect();
-      const target = e.clientY < r.top + r.height / 2 ? over : over.nextElementSibling;
-      beforeId = target?.dataset.mxId || null;
-    }
     const id = dragId;
     dragId = null;
     clearMarks();
-    mxMove(id, Number(quad.dataset.mxQuad), beforeId);
+    const over = e.target.closest('.mx-item:not(.done)');
+    if (over && over.dataset.mxId === id) return; // 제자리에 놓음
+    let beforeId = null;
+    if (over) {
+      const r = over.getBoundingClientRect();
+      let target = e.clientY < r.top + r.height / 2 ? over : over.nextElementSibling;
+      if (target?.dataset.mxId === id) target = target.nextElementSibling; // 끌고 있는 항목 자신은 건너뛰기
+      beforeId = target?.dataset.mxId || null;
+    }
+    mxMove(id, Number(quad.dataset.mxQuad), beforeId, { toEnd: true });
   });
 }
 
