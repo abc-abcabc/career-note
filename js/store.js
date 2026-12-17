@@ -47,7 +47,7 @@ export async function createFirebaseStore(config) {
     },
     subscribe(onRecords, onSettings, onError) {
       const u1 = F.onSnapshot(recCol(), (s) => onRecords(s.docs.map((d) => ({ id: d.id, ...d.data() }))), onError);
-      const u2 = F.onSnapshot(F.doc(db, 'users', uid), (s) => onSettings(s.data()?.settings || {}), onError);
+      const u2 = F.onSnapshot(F.doc(db, 'users', uid), (s) => onSettings(s.data()?.settings || {}, !s.metadata.fromCache), onError);
       return () => { u1(); u2(); };
     },
     add: (data) => F.addDoc(recCol(), { ...data, createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp() }),
@@ -122,7 +122,7 @@ export function createDemoStore(sample) {
   };
   let listeners = [];
   const gen = () => Math.random().toString(36).slice(2, 12);
-  const emit = () => listeners.forEach((l) => { l.r(data.records.map((r) => ({ ...r }))); l.s({ ...data.settings }); });
+  const emit = () => listeners.forEach((l) => { l.r(data.records.map((r) => ({ ...r }))); l.s({ ...data.settings }, true); });
   const persist = () => { localStorage.setItem(KEY, JSON.stringify(data)); emit(); };
 
   return {

@@ -79,6 +79,7 @@ const isConfigured = () => firebaseConfig?.apiKey && !firebaseConfig.apiKey.star
 
 async function boot() {
   initTheme();
+  captureQuickAdd();
   bindEvents();
   renderNavCats();
   applyNavOrder();
@@ -129,13 +130,16 @@ function onLogin(user) {
       renderCounts();
       if (thinkingOnScreen()) refreshThList(); // 쓰는 중인 편집기를 다시 그리지 않음
       else if (!todayTyping()) render();
+      runQuickAdd();
     },
-    (settings) => {
+    (settings, fromServer) => {
       const keep = todayTyping() ? { daily: state.settings.daily } : {};
       state.settings = { ...DEFAULT_SETTINGS, ...settings, ...keep };
       renderUser();
       applyNavOrder();
       if (state.route.view !== 'settings' && !thinkingOnScreen() && !todayTyping()) render();
+      state.settingsSynced = !!fromServer;
+      runQuickAdd();
     },
     handleError
   );
@@ -144,7 +148,7 @@ function onLogin(user) {
 function onLogout() {
   unsubscribe?.();
   unsubscribe = null;
-  Object.assign(state, { user: null, records: [], thoughts: [], thinkingId: null, loaded: false, settings: { ...DEFAULT_SETTINGS } });
+  Object.assign(state, { user: null, records: [], thoughts: [], thinkingId: null, loaded: false, settingsSynced: false, settings: { ...DEFAULT_SETTINGS } });
   showScreen('login');
 }
 
@@ -4701,6 +4705,139 @@ function confirmDialog(title, msg, okText = '삭제') {
   });
 }
 
+/* ───────────────────────── 채팅에서 바로 입력 (#/add/…) ─────────────────────────
+   Claude Code가 여는 링크: #/add/<base64url(JSON)>
+   JSON = { v: 1, key, entries: [{ id, type, ...필드 }] }
+   type = 카테고리 id(training, dailylog, hospital …) | todo | matrix | thinking
+   - 내용은 # 뒤에 있어 서버로 전송되지 않음
+   - 처음 보는 key는 내용을 보여주고 확인받은 뒤에만 저장. 확인한 key는 이 브라우저에서 다음부터 바로 저장
+   - 새로 추가만 하고 기존 기록은 고치거나 지우지 않음. 같은 id는 한 번만 저장 */
+const QA_KEY = 'careernote.quickKey';
+const QA_PENDING = 'careernote.quickPending';
+let qaRunning = false;
+
+function captureQuickAdd() {
+  const m = location.hash.match(/^#\/add\/([\w-]+)$/);
+  if (!m) return false;
+  sessionStorage.setItem(QA_PENDING, m[1]); // 로그인하거나 새로고침해도 유지
+  history.replaceState(null, '', '#/dashboard');
+  return true;
+}
+
+function qaClean(e) {
+  const str = (v, n = 5000) => (v == null || typeof v === 'object' ? '' : String(v).trim().slice(0, n));
+  const day = (v) => {
+    const s = normalizeDateStr(str(v, 20));
+    const d = new Date(`${s}T00:00:00Z`);
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s ? s : '';
+  };
+  const id = str(e?.id, 60);
+  if (!/^[\w-]{8,60}$/.test(id)) throw new Error('항목 id가 올바르지 않아요.');
+  const date = day(e.date) || todayStr();
+  const text = str(e.text);
+  if (['todo', 'matrix', 'thinking'].includes(e.type)) {
+    if (!text) throw new Error('내용이 비어 있어요.');
+    if (e.type === 'todo') return { id, type: 'todo', date, text: text.slice(0, 300), label: `✅ Today ${fmtDate(date)} · ${text}` };
+    if (e.type === 'thinking') return { id, type: 'thinking', date, text, label: `💭 Thinking ${fmtDate(date)} · ${text}` };
+    const q = [1, 2, 3, 4].includes(Number(e.q)) ? Number(e.q) : 2;
+    return { id, type: 'matrix', q, text: text.slice(0, 300), label: `🪟 매트릭스 ${MX_QUADS[q - 1].title} · ${text}` };
+  }
+  const c = Object.hasOwn(CATEGORY_MAP, e.type) ? CATEGORY_MAP[e.type] : null;
+  if (!c) throw new Error(`알 수 없는 종류예요: ${str(e.type, 30)}`);
+  const data = { category: c.id };
+  const items = (v) => (Array.isArray(v) ? v : []).slice(0, 30).map((it) => ({ name: str(it?.name, 60) || '기타', value: str(it?.value), time: str(it?.time, 30) }));
+  for (const f of fieldsOf(c)) {
+    const v = e[f.key];
+    if (f.type === 'growth-items') {
+      data.growthItems = items(v).map((it) => ({ ...it, minutes: parseMinutes(it.time) })).filter((it) => it.value || it.minutes);
+      const total = data.growthItems.reduce((n, it) => n + it.minutes, 0);
+      data.effortTime = total ? fmtMinutes(total) : '';
+    } else if (f.type === 'health-items') data.healthItems = items(v).filter((it) => it.value).map(({ name, value }) => ({ name, value }));
+    else if (f.hidden) continue;
+    else if (f.type === 'training-cat') data[f.key] = getTrainingCategories().includes(str(v)) ? str(v) : getTrainingCategories()[0];
+    else if (f.type === 'checkbox') data[f.key] = v === true;
+    else if (f.type === 'number') data[f.key] = v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
+    else if (f.type === 'date') {
+      data[f.key] = day(v);
+      if (v && !data[f.key]) throw new Error(`날짜가 올바르지 않아요: ${str(v, 20)}`);
+    } else if (f.type === 'tags') data[f.key] = [...new Set((Array.isArray(v) ? v : []).map((t) => str(t, 40).replace(/^#/, '')).filter(Boolean))];
+    else if (f.type === 'url') data[f.key] = /^https?:\/\//i.test(str(v)) ? str(v) : '';
+    else if (f.type === 'select') data[f.key] = f.allowCustom || f.options.includes(str(v)) ? str(v, 60) : '';
+    else data[f.key] = str(v, f.key === 'title' ? 300 : 5000);
+  }
+  const main = fieldsOf(c).find((f) => f.type === 'date' && f.required);
+  if (main && !data[main.key]) data[main.key] = todayStr();
+  if (data.ongoing) data.endDate = '';
+  if (data.startDate && data.endDate && data.endDate < data.startDate) throw new Error('종료일이 시작일보다 빨라요.');
+  if (!data.title) {
+    const has = data.growthItems?.length || data.healthItems?.length || data.desc;
+    if (!['dailylog', 'health'].includes(c.id) || !has) throw new Error(`${c.name}: 제목이나 내용이 비어 있어요.`);
+    // 보안 규칙상 제목은 비울 수 없음
+    data.title = c.id === 'health' ? '오늘의 건강 기록' : (data.growthItems.length ? recTitle({ growthItems: data.growthItems }) : thSummary(data.desc)).slice(0, 300);
+  }
+  const shown = fieldsOf(c).filter((f) => !['title', 'tags'].includes(f.key) && !['growth-items', 'health-items'].includes(f.type)).map((f) => fmtValue(f, data[f.key])).filter(Boolean);
+  const list = (data.growthItems || data.healthItems || []).map((it) => [it.name, it.value, it.time].filter(Boolean).join(' '));
+  return { id, type: 'record', data, label: `${c.icon} ${c.name} · ${[data.title, ...list, ...shown].join(' · ')}` };
+}
+
+async function qaSave(e) {
+  if (e.type === 'record') {
+    if (state.records.some((r) => r.id === e.id)) return false;
+    await store.set(e.id, e.data);
+  } else if (e.type === 'thinking') {
+    if (state.thoughts.some((t) => t.id === e.id)) return false;
+    const now = new Date();
+    await store.set(e.id, { category: THINKING_CAT, body: e.text, date: e.date, title: thSummary(e.text) || '생각', autoTitle: true, time: `${p2(now.getHours())}:${p2(now.getMinutes())}`, createdMs: now.getTime() });
+  } else if (e.type === 'todo') {
+    const day = getDay(e.date);
+    if (day.items.some((i) => i.id === e.id)) return false;
+    // 설정 전체가 아니라 그 날짜만 저장 (다른 기기에서 바꾼 설정을 덮어쓰지 않게)
+    const next = { items: [...day.items, { id: e.id, text: e.text, done: false }], memo: day.memo };
+    await store.saveSettings({ daily: { [e.date]: next } });
+    setDayLocal(e.date, next);
+  } else {
+    const list = mxItems();
+    if (list.some((i) => i.id === e.id)) return false;
+    const matrix = [...list, { id: e.id, text: e.text, q: e.q, done: false, doneAt: null }];
+    await store.saveSettings({ matrix });
+    state.settings = { ...state.settings, matrix };
+  }
+  return true;
+}
+
+async function runQuickAdd() {
+  const raw = sessionStorage.getItem(QA_PENDING);
+  if (!raw || qaRunning || !state.user || !state.loaded || !state.settingsSynced) return;
+  qaRunning = true;
+  try {
+    let key, entries;
+    try {
+      const bytes = Uint8Array.from(atob(raw.replace(/-/g, '+').replace(/_/g, '/')), (ch) => ch.charCodeAt(0));
+      const p = JSON.parse(new TextDecoder().decode(bytes));
+      if (p?.v !== 1 || !/^[\w-]{32,100}$/.test(p.key) || !Array.isArray(p.entries) || !p.entries.length || p.entries.length > 30) throw new Error('입력 링크 형식이 올바르지 않아요.');
+      key = `${state.user.uid}:${p.key}`;
+      entries = p.entries.map(qaClean);
+    } catch (err) {
+      sessionStorage.removeItem(QA_PENDING);
+      throw err;
+    }
+    if (localStorage.getItem(QA_KEY) !== key) {
+      const ok = await confirmDialog('채팅에서 보낸 내용을 저장할까요?',
+        `${entries.map((e) => e.label).join('\n')}\n\n저장할 계정: ${state.user.email}\n\n저장하면 이 브라우저에서는 다음부터 묻지 않고 바로 저장해요. 직접 채팅에 적은 내용이 아니라면 취소하세요.`, '저장');
+      if (!ok) { sessionStorage.removeItem(QA_PENDING); toast('저장하지 않았어요.'); return; }
+      localStorage.setItem(QA_KEY, key);
+    }
+    let n = 0;
+    for (const e of entries) if (await qaSave(e)) n += 1;
+    sessionStorage.removeItem(QA_PENDING);
+    const last = entries[entries.length - 1];
+    location.hash = last.type === 'record' ? `#/c/${last.data.category}` : `#/${{ todo: 'today', matrix: 'matrix', thinking: 'thinking' }[last.type]}`;
+    if (last.type === 'todo') state.todayDate = last.date;
+    render();
+    toast(n ? `채팅에서 보낸 내용 ${n}건을 저장했어요.` : '이미 저장된 내용이에요.');
+  } catch (err) { handleError(err); } finally { qaRunning = false; }
+}
+
 /* ───────────────────────── 내보내기 / 가져오기 ───────────────────────── */
 function csvCell(f, v) {
   if (v == null || v === false) return '';
@@ -4972,6 +5109,7 @@ function bindEvents() {
   bindRealestateEvents();
   bindNavSort();
   window.addEventListener('hashchange', () => {
+    if (captureQuickAdd()) runQuickAdd();
     state.route = parseHash();
     if (state.route.view !== 'finance') { financeUnlocked = false; financeLockMode = 'unlock'; }
     Object.assign(state, { filterYear: '', filterTag: '', filterCat: '' });
