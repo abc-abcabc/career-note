@@ -2809,6 +2809,8 @@ function viewCategory(pageCat) {
     : allInCat;
   const list = isConfirmed ? sortConfirmed(applyFilters(scope)) : applyFilters(scope);
 
+  const cards = isGrowth ? withGapDays(list, scope, catId) : list;
+
   let subcatBarHTML = '';
   if (isTraining) {
     const cats = getTrainingCategories();
@@ -2852,11 +2854,35 @@ function viewCategory(pageCat) {
   </header>
   ${subcatBarHTML}
   ${scope.length || isHospital || isGrowth ? filterBar(scope, { csvCat: c.id, extra: hospitalToggle, training: isTraining }) : ''}
-  ${list.length ? `<div class="record-grid">${list.map(recordCard).join('')}</div>`
+  ${cards.length ? `<div class="record-grid">${cards.map((r) => (r.gap ? gapCard(r) : recordCard(r))).join('')}</div>`
     : isConfirmed && !scope.length ? `<div class="empty" style="--c:${c.color}"><div class="empty-icon">✅</div><h3>확정된 예약이 아직 없어요</h3>
         <p>예약의 상태를 ‘예약 완료’로 바꾸거나, 병원 기록에 다음 예약일을 입력하면 여기에 모여요.</p>
         <button class="btn btn-primary" data-action="add-confirmed">＋ 예약 확정 추가</button></div>`
     : emptyState(c, scope.length)}`;
+}
+
+/** 성장일지·건강 목록 사이사이에 기록이 빠진 날을 빈 카드로 끼워 넣음 (첫 기록일~오늘, 최근 1년까지) */
+const GAP_MAX_DAYS = 365;
+function withGapDays(list, scope, catId) {
+  if (state.search.trim() || state.filterTag) return list; // 검색 중에는 '빠진 날'이 의미 없음
+  const has = new Set(scope.map((r) => r.date).filter(Boolean));
+  if (!has.size) return list;
+  const today = todayStr();
+  const first = [...has].sort()[0];
+  const oldest = shiftDate(today, -(GAP_MAX_DAYS - 1));
+  const gaps = [];
+  for (let d = first > oldest ? first : oldest; d <= today; d = shiftDate(d, 1)) {
+    if (!has.has(d) && (!state.filterYear || d.startsWith(state.filterYear))) gaps.push({ gap: true, category: catId, date: d });
+  }
+  const dir = state.sort === 'asc' ? 1 : -1;
+  return [...list, ...gaps].sort((a, b) => dir * primaryDate(a).localeCompare(primaryDate(b)));
+}
+
+function gapCard(r) {
+  const label = `${dateLabel(r.date)} 기록 없음 — 눌러서 기록하기`;
+  return `<article class="record-card gap-card" data-action="add-day" data-cat="${r.category}" data-date="${r.date}" tabindex="0" role="button" title="${label}" aria-label="${label}">
+    <div class="rc-top"><span class="rc-period">${esc(fmtDate(r.date))}</span></div>
+  </article>`;
 }
 
 function healthItemIcon(name = '') {
@@ -5000,6 +5026,7 @@ function bindEvents() {
     const rec = id ? state.records.find((r) => r.id === id) : null;
     switch (action) {
       case 'add': openModal({ cat: cat || null }); break;
+      case 'add-day': openModal({ cat, prefill: { date: t.dataset.date } }); break;
       case 'edit': if (rec) openModal({ record: rec }); break;
       case 'dup': if (rec) { const { id: _, createdAt, updatedAt, ...copy } = rec; openModal({ cat: rec.category, prefill: copy }); } break;
       case 'delete': deleteRecord(id); break;
